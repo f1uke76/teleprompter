@@ -4,6 +4,8 @@
 
 **在线版（手机可用）：https://f1uke76.github.io/teleprompter/** —— https 托管，安卓 / iPhone 可直接用麦克风跟读。
 
+**安卓 App**：仓库根目录的 `提词器-android-v0.18.apk`，直接安装即可（自签名，需允许"未知来源"）。
+
 > 所有版本都是**独立完整的单文件**，互不覆盖，可随时回退对比。
 
 ---
@@ -54,6 +56,7 @@
 | `v0.16` | 翻页器**只保留单击**（删长按/双击）；速度区间改 **2~7 字/秒**；快进/快退改为**连续滑行**；上下翻页键可选「切到语音跟读 / 切到自动滚动」 |
 | `v0.17` | **在线版** `index-online.html`（= `docs/index.html`，GitHub Pages 托管）：安卓 / iPhone 网页麦克风权限适配、手机布局、屏幕常亮 |
 | `v0.18` | 翻页器**固定 5 个键**（上一页 / 下一页 / 音量 + / 音量 − / Tab），删掉用不上的「其它键」占位行；老配置按 id 迁移，Tab 绑定不会丢 |
+| `apk` | **安卓应用版**：WebView 打包（`android-app/`），页面同源；应用内"在线跟读"不可用（WebView 无语音识别引擎，会引导用 Chrome 打开在线版），离线跟读 / 自动滚动可用 |
 
 最新版：本地 **`index-v0.18.html`** ／ 在线 **`index-online.html`**
 
@@ -126,6 +129,8 @@
 ```
 index.html ~ index-v0.18.html   各版本单文件应用（互相独立）
 index-online.html               在线版（手机适配），发布源的母本
+提词器-android-v0.18.apk        安卓安装包（WebView 封装，自签名）
+android-app/                    安卓工程（源码 / assets / 一键打包脚本 / 签名 keystore）
 docs/index.html                 GitHub Pages 实际发布的副本（由 build-online.cmd 生成）
 build-online.cmd                把 index-online.html 同步到 docs/ 的一键脚本
 按键侦听.html                    按键侦听工具
@@ -138,6 +143,33 @@ serve.ps1                       本地静态服务
 ```
 
 ---
+
+## 安卓 App
+
+`android-app/` 是一个不依赖 Gradle/AGP 的 WebView 打包工程，直接用 build-tools 的 aapt2 / javac / d8 / zipalign / apksigner 编译：
+
+```
+android-app/
+├─ AndroidManifest.xml            com.f1uke76.teleprompter，minSdk 24 / targetSdk 34
+├─ src/com/f1uke76/teleprompter/MainActivity.java
+├─ assets/www/                    index.html（在线版同源）+ demo.docx（内置演示稿，ASCII 文件名）
+├─ res/                           应用名「提词器」+ 各密度启动图标
+├─ teleprompter.keystore          签名密钥（storepass / keypass / alias 都是 teleprompter，入库以便以后升级签名一致）
+└─ build-apk.ps1                  一键打包：aapt2 → javac → d8 → zipalign → apksigner
+```
+
+**打包**：在 PowerShell 里执行 `android-app/build-apk.ps1`（工具路径来自本机工具注册表；aapt2 碰中文路径会乱码，需在英文路径下运行——脚本会把产物写到工程上级目录）。
+
+**能力边界**：
+
+| 功能 | 在 App 内 |
+|---|---|
+| 打开 docx / txt、粘贴文本、内置演示稿 | ✅ 文件选择器走系统对话框 |
+| 自动滚动（火车式）、点击跳转、配置导入导出 | ✅ |
+| 离线跟读（vosk） | ✅ 首次要联网下模型 + 麦克风权限 |
+| **在线跟读（Web Speech）** | ❌ WebView 不带语音识别引擎 —— 点按钮会引导用 Chrome 打开 https://f1uke76.github.io/teleprompter/ |
+
+其它实现细节：页面映射在虚拟域 `appassets.androidplatform.net`（localStorage 与相对路径 fetch 可用）；旋转不重建 Activity，页面自己重排；提词场景下屏幕常亮（FLAG_KEEP_SCREEN_ON）。
 
 ## 在线版怎么更新
 
