@@ -117,11 +117,12 @@ public class MainActivity extends Activity implements DebugApi.Host {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        applyFullscreen();
         Logger.init(this);
         sp = getSharedPreferences("tp", MODE_PRIVATE);
         pad = PadConfig.fromJson(sp.getString("pad", null));
         buildUi();
+        // 必须在 setContentView 之后：DecorView 未挂到 Window 时 getInsetsController() 会 NPE
+        applyFullscreen();
         applySettings();
         loadDemo();
         DebugApi.handleIntent(getIntent(), this);
@@ -219,22 +220,31 @@ public class MainActivity extends Activity implements DebugApi.Host {
     /** 横屏铺满整屏：隐藏状态栏/导航栏，内容延伸到刘海与挖孔区域 */
     @SuppressWarnings("deprecation")
     private void applyFullscreen() {
+        boolean done = false;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            WindowInsetsController c = getWindow().getInsetsController();
-            if (c != null) {
-                c.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
-                c.setSystemBarsBehavior(
-                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            try {
+                WindowInsetsController c = getWindow().getInsetsController();
+                if (c != null) {
+                    c.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                    c.setSystemBarsBehavior(
+                            WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                    done = true;
+                }
+            } catch (Throwable t) {
+                Logger.w("ui", "InsetsController 不可用，回退沉浸式标志：" + t.getMessage());
             }
-        } else {
+        }
+        if (!done) {
             View decor = getWindow().getDecorView();
-            decor.setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                            | View.SYSTEM_UI_FLAG_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+            if (decor != null) {
+                decor.setSystemUiVisibility(
+                        View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             WindowManager.LayoutParams lp = getWindow().getAttributes();
