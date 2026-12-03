@@ -102,8 +102,7 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
         doc = d == null ? new ScriptParser.Doc() : d;
         posChar = 0; desiredChar = 0; scrollPos = 0; activeLine = 0; activeTok = -1;
         seek = null; autoScroll = false; voiceOn = false;
-        relayout();
-        updateActive();          // 初始化当前行/当前词元（否则高亮不会出现）
+        relayout();              // 内部已重算当前行锚点与词元
         invalidate();
         report(true);
     }
@@ -126,6 +125,9 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
             ln.w = acc;
             ln.tx = aX;                 // 未读到的行：行首对齐锚点
         }
+        /* 网页版 applyAnchor()：重排后当前行要由当前字符重算，高亮词重新贴回锚点。
+           否则字号/锚点/旋转一变，当前行就退回行首对齐，锚点看起来「没固定」。 */
+        updateActive();
         invalidate();
     }
 
@@ -208,12 +210,13 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
     }
 
     /** 快进/快退：按字符滑过去（缓入缓出），三种模式下都能用 */
-    public void seekBy(int chars) {
+    /** 快进/快退：按字符滑过去（支持 0.05 精度的小字数） */
+    public void seekBy(float chars) {
         int n = doc.text.length();
         if (n == 0) return;
         float to = clamp(posChar + chars, 0, n - 1);
         float d = Math.abs(to - posChar);
-        if (d < 0.5f) return;
+        if (d < 0.01f) return;
         Seek s = new Seek();
         s.from = posChar;
         s.to = to;
@@ -303,8 +306,13 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
         int li = ScriptParser.lineOfChar(doc, c);
         activeLine = clampInt(li, 0, doc.lines.size() - 1);
         ScriptParser.Line ln = doc.lines.get(activeLine);
-        float frac = fracInLine(ln);
-        ln.tx = anchorXpx() - xAt(ln, frac);
+        /*
+         * 锚点固定（对齐网页版 anchorWordX）：把「当前浮点字符位置」的 x 平移到锚点。
+         * 之前误把 fracInLine() 的 0..1 比例传进 xAt()（它要的是 0..len 字符下标），
+         * 结果永远只取第一个字宽插值，高亮词根本不贴锚点 —— 核心功能丢失。
+         */
+        float inLine = posChar - ln.s;
+        ln.tx = anchorXpx() - xAt(ln, inLine);
         int ti = ScriptParser.tokenAtOrBefore(doc, c);
         activeTok = ti;
     }
@@ -335,18 +343,15 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
 
     private float anchorYpx() { return getHeight() * anchorYRatio; }
 
-    /** 行内 frac（浮点字符位置，0..len）对应的 x（相对行首） */
-    private float xAt(ScriptParser.Line ln, float frac) {
+    /** 行内浮点字符位置 c（0..len）对应的 x（相对行首）—— 与网页版 xAt() 同一算法：字符左边界插值 */
+    private float xAt(ScriptParser.Line ln, float c) {
         int len = ln.e - ln.s;
         if (len <= 0 || ln.cx == null) return 0;
-        float c = clamp(frac, 0, len);
-        int i = (int) Math.floor(c);
-        float f = c - i;
-        if (i >= len) { i = len - 1; f = 0; }
-        float a = (ln.cx[i] + ln.cx[i + 1]) * 0.5f;
-        int j = Math.min(i + 1, len - 1);
-        float b = (ln.cx[j] + ln.cx[j + 1]) * 0.5f;
-        return a + (b - a) * f;
+        float cc = clamp(c, 0, len);
+        int i0 = (int) Math.floor(cc);
+        int i1 = Math.min(i0 + 1, len);
+        float f = cc - i0;
+        return ln.cx[i0] + (ln.cx[i1] - ln.cx[i0]) * f;
     }
 
     @Override

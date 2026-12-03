@@ -109,7 +109,7 @@ public class MainActivity extends Activity implements DebugApi.Host {
 
     private float sizeSp = 32f, lhVal = 1.45f, ayVal = 42f, axVal = 18f;
     private int fontIdx = 0;
-    private int seekChars = 12;          // 快进/快退字数（网页版 padTapChars）
+    private float seekChars = 3f;        // 快进/快退字数（网页版 padTapChars，1~6 精度 0.05）
     private float volStep = 0.1f;        // 翻页器调速步长（网页版 padVolStep）
     private List<PadConfig.Bind> pad;
     private int aboutHits;
@@ -458,16 +458,16 @@ public class MainActivity extends Activity implements DebugApi.Host {
             col.addView(r);
         }
 
-        /* —— 快进字数 / 音量步长（与网页版 padTapChars / padVolStep 一致） —— */
-        Triple seekT = addTriple(col, "快进字数（上一页/下一页）", 119, "字");
+        /* —— 快进字数 / 调速步长（与网页版 padTapChars / padVolStep 一致） —— */
+        Triple seekT = addTriple(col, "快进字数（上一页/下一页）", 100, "字");
         sbSeekChars = seekT.bar;
         etSeekChars = seekT.num;
         sbSeekChars.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
                 if (!fromUser) return;
-                seekChars = p + 1;
-                etSeekChars.setText(String.valueOf(seekChars));
-                sp.edit().putInt("seekChars", seekChars).apply();
+                seekChars = Math.round((1f + p * 0.05f) * 100) / 100f;
+                etSeekChars.setText(String.format("%.2f", seekChars));
+                sp.edit().putFloat("seekChars", seekChars).apply();
             }
             public void onStartTrackingTouch(SeekBar s) { }
             public void onStopTrackingTouch(SeekBar s) { }
@@ -480,7 +480,7 @@ public class MainActivity extends Activity implements DebugApi.Host {
             if (!has) commitSeekChars();
         });
 
-        Triple volT = addTriple(col, "音量步长（翻页器调速）", 19, "字/秒");
+        Triple volT = addTriple(col, "调速步长（翻页器调速）", 19, "字/秒");
         sbVolStep = volT.bar;
         etVolStep = volT.num;
         sbVolStep.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -1176,12 +1176,13 @@ public class MainActivity extends Activity implements DebugApi.Host {
 
     private void commitSeekChars() {
         try {
-            int n = Integer.parseInt(etSeekChars.getText().toString().trim());
-            seekChars = Math.max(1, Math.min(120, n));
+            float n = Float.parseFloat(etSeekChars.getText().toString().trim());
+            seekChars = Math.max(1f, Math.min(6f, Math.round(n / 0.05f) * 0.05f));
+            seekChars = Math.round(seekChars * 100) / 100f;
         } catch (Exception ignored) { }
-        etSeekChars.setText(String.valueOf(seekChars));
-        sbSeekChars.setProgress(seekChars - 1);
-        sp.edit().putInt("seekChars", seekChars).apply();
+        etSeekChars.setText(String.format("%.2f", seekChars));
+        sbSeekChars.setProgress(Math.round((seekChars - 1f) / 0.05f));
+        sp.edit().putFloat("seekChars", seekChars).apply();
     }
 
     private void commitVolStep() {
@@ -1215,9 +1216,13 @@ public class MainActivity extends Activity implements DebugApi.Host {
         }
         fontIdx = Math.max(0, Math.min(FONT_NAMES.length - 1, savedFont));
         boolean hl = sp.getBoolean("hl", true);
-        try { seekChars = sp.getInt("seekChars", 12); }
-        catch (ClassCastException e) { seekChars = 12; }
-        seekChars = Math.max(1, Math.min(120, seekChars));
+        // 老版本把 seekChars 存成了 Integer 且上限 120，兼容读取并迁移到 1~6 的 Float
+        try { seekChars = sp.getFloat("seekChars", 3f); }
+        catch (ClassCastException e) {
+            try { seekChars = sp.getInt("seekChars", 3); } catch (Exception ignored) { seekChars = 3f; }
+            sp.edit().putFloat("seekChars", seekChars).apply();
+        }
+        seekChars = Math.max(1f, Math.min(6f, Math.round(seekChars * 100) / 100f));
         try { volStep = sp.getFloat("volStep", 0.1f); }
         catch (ClassCastException e) { volStep = 0.1f; }
         volStep = Math.max(0.05f, Math.min(1f, volStep));
@@ -1227,8 +1232,8 @@ public class MainActivity extends Activity implements DebugApi.Host {
         sbLh.setProgress(Math.round((lhVal - 1.1f) * 10f));
         sbAy.setProgress(Math.round(ayVal - 10f));
         sbAx.setProgress(Math.round(axVal - 5f));
-        sbSeekChars.setProgress(seekChars - 1);
-        etSeekChars.setText(String.valueOf(seekChars));
+        sbSeekChars.setProgress(Math.round((seekChars - 1f) / 0.05f));
+        etSeekChars.setText(String.format("%.2f", seekChars));
         sbVolStep.setProgress(Math.round((volStep - 0.05f) / 0.05f));
         etVolStep.setText(String.format("%.2f", volStep));
         spFont.setSelection(fontIdx);
@@ -1345,10 +1350,12 @@ public class MainActivity extends Activity implements DebugApi.Host {
                     savePad();
                 }
                 if (o.has("tapChars")) {
-                    seekChars = Math.max(1, Math.min(120, o.getInt("tapChars")));
-                    sbSeekChars.setProgress(seekChars - 1);
-                    etSeekChars.setText(String.valueOf(seekChars));
-                    sp.edit().putInt("seekChars", seekChars).apply();
+                    float v = (float) o.getDouble("tapChars");
+                    seekChars = Math.max(1f, Math.min(6f, Math.round(v / 0.05f) * 0.05f));
+                    seekChars = Math.round(seekChars * 100) / 100f;
+                    sbSeekChars.setProgress(Math.round((seekChars - 1f) / 0.05f));
+                    etSeekChars.setText(String.format("%.2f", seekChars));
+                    sp.edit().putFloat("seekChars", seekChars).apply();
                 }
                 if (o.has("volStep")) {
                     volStep = Math.max(0.05f, Math.min(1f, (float) o.getDouble("volStep")));
@@ -1512,13 +1519,15 @@ public class MainActivity extends Activity implements DebugApi.Host {
                 setMode(MODE_IDLE);
                 return "待机";
             case "seekFwd":
-                tv.seekBy(a.optInt("chars", seekChars));
+                float dc = (float) a.optDouble("chars", seekChars);
+                tv.seekBy(dc);
                 syncMatcher();
-                return "快进 " + a.optInt("chars", seekChars);
+                return "快进 " + String.format("%.2f", dc) + " 字";
             case "seekBack":
-                tv.seekBy(-a.optInt("chars", seekChars));
+                float back = (float) a.optDouble("chars", seekChars);
+                tv.seekBy(-back);
                 syncMatcher();
-                return "快退 " + a.optInt("chars", seekChars);
+                return "快退 " + String.format("%.2f", back) + " 字";
             case "speedUp":
                 setCps(tv.getCps() + volStep);
                 return String.format("%.2f 字/秒", tv.getCps());
@@ -1526,11 +1535,13 @@ public class MainActivity extends Activity implements DebugApi.Host {
                 setCps(tv.getCps() - volStep);
                 return String.format("%.2f 字/秒", tv.getCps());
             case "setSeekChars":
-                seekChars = Math.max(1, Math.min(120, a.optInt("value", seekChars)));
-                sbSeekChars.setProgress(seekChars - 1);
-                etSeekChars.setText(String.valueOf(seekChars));
-                sp.edit().putInt("seekChars", seekChars).apply();
-                return "快进 " + seekChars + " 字";
+                float v = (float) a.optDouble("value", seekChars);
+                seekChars = Math.max(1f, Math.min(6f, Math.round(v / 0.05f) * 0.05f));
+                seekChars = Math.round(seekChars * 100) / 100f;
+                sbSeekChars.setProgress(Math.round((seekChars - 1f) / 0.05f));
+                etSeekChars.setText(String.format("%.2f", seekChars));
+                sp.edit().putFloat("seekChars", seekChars).apply();
+                return "快进 " + String.format("%.2f", seekChars) + " 字";
             case "setVolStep":
                 volStep = Math.max(0.05f, Math.min(1f, (float) a.optDouble("value", volStep)));
                 volStep = Math.round(volStep * 100) / 100f;

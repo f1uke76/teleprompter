@@ -364,12 +364,12 @@
       <div class="pset">
         <div class="row">
           <label>快进字数</label>
-          <input type="range" id="padCharsRange" min="1" max="120" step="1" value="12">
-          <input type="number" class="num" id="padCharsNum" min="1" max="120" step="1" value="12">
+          <input type="range" id="padCharsRange" min="1" max="6" step="0.05" value="3">
+          <input type="number" class="num" id="padCharsNum" min="1" max="6" step="0.05" value="3">
           <span class="unit">字</span>
         </div>
         <div class="row">
-          <label>音量步长</label>
+          <label>调速步长</label>
           <input type="range" id="padVolRange" min="0.05" max="1" step="0.05" value="0.1">
           <input type="number" class="num" id="padVolNum" min="0.05" max="1" step="0.05" value="0.1">
           <span class="unit">字/秒</span>
@@ -593,7 +593,7 @@ const PAD_TAP ={ none:'不动作', seekFwd:'快进', seekBack:'快退',
                  speedUp:'滚动加快', speedDown:'滚动变慢', togglePlay:'开始/暂停',
                  follow:'切到语音跟读', auto:'切到自动滚动' };
 let padOn=false;
-let padTapChars=12;         // 点按快进/快退的字数
+let padTapChars=3;          // 点按快进/快退的字数（1~6，精度 0.05）
 let padVolStep=0.1;         // 音量键每次调速多少字/秒
 let padBindings=padDefaultBindings();
 let padFollowKind='online';   // 「切到语音跟读」用哪种：online / offline
@@ -2082,7 +2082,7 @@ function padLoad(){
     const raw=localStorage.getItem(PAD_KEY); if(!raw) return;
     const d=JSON.parse(raw);
     if(typeof d.on==='boolean') padOn=d.on;
-    if(isFinite(+d.tapChars))  padTapChars  = Math.max(1,Math.min(120,+d.tapChars));
+    if(isFinite(+d.tapChars))  padTapChars  = Math.max(1,Math.min(6,+d.tapChars));
     if(isFinite(+d.volStep))   padVolStep   = Math.max(0.05,Math.min(1,+d.volStep));
     if(d.follow==='offline'||d.follow==='online') padFollowKind=d.follow;
     if(Array.isArray(d.bindings)) padBindings=padApplySaved(d.bindings, false);
@@ -2187,7 +2187,7 @@ function padSeekChars(delta){
   const c=Math.max(0,Math.min(end-1,base+delta));
   startSeek(c);
   const li=lineOfToken(tokenIndexAtChar(Math.floor(c)));
-  toast((delta>0?'⏩ 快进 ':'⏪ 快退 ')+Math.abs(Math.round(delta))+' 字 · 第 '+(li+1)+' 行',1100);
+  toast((delta>0?'⏩ 快进 ':'⏪ 快退 ')+Math.abs(delta).toFixed(2).replace(/\.?0+$/,'')+' 字 · 第 '+(li+1)+' 行',1100);
 }
 function padSpeedStep(d){
   setSpeed(speed+d);
@@ -2429,7 +2429,7 @@ document.getElementById('padFollowSel').onchange=e=>{
   padSave(); toast('「切到语音跟读」将使用'+(padFollowKind==='offline'?'离线':'在线')+'跟读');
 };
 document.getElementById('padReset').onclick=()=>{
-  padBindings=padDefaultBindings(); padTapChars=12; padVolStep=0.1; padFollowKind='online';
+  padBindings=padDefaultBindings(); padTapChars=3; padVolStep=0.1; padFollowKind='online';
   padSave(); padSyncUi(); toast('翻页器按键已恢复默认');
 };
 /* 三个数值：滑块 + 数字框双向 */
@@ -2442,7 +2442,7 @@ function padBindNum(rangeId, numId, apply){
     n.onkeydown=e=>{ if(e.key==='Enter'){ e.preventDefault(); set(n.value); n.blur(); } };
   }
 }
-padBindNum('padCharsRange','padCharsNum', v=>{ const n=Math.round(Math.max(1,Math.min(120,+v||12))); padTapChars=n; });
+padBindNum('padCharsRange','padCharsNum', v=>{ const n=Math.max(1,Math.min(6,+v||3)); padTapChars=Math.round(n*100)/100; });
 padBindNum('padVolRange','padVolNum', v=>{ const n=Math.max(0.05,Math.min(1,+v||0.1)); padVolStep=Math.round(n*100)/100; });
 document.getElementById('resetBtn').onclick=()=>{
   resetPlayback();
@@ -2707,7 +2707,7 @@ function applyConfig(cfg){
   if(cfg.pad && typeof cfg.pad==='object'){
     const q=cfg.pad;
     if(typeof q.on==='boolean') padOn=q.on;
-    if(isFinite(+q.tapChars))  padTapChars  = Math.max(1,Math.min(120,+q.tapChars));
+    if(isFinite(+q.tapChars))  padTapChars  = Math.max(1,Math.min(6,+q.tapChars));
     if(isFinite(+q.volStep))   padVolStep   = Math.max(0.05,Math.min(1,+q.volStep));
     if(q.follow==='offline'||q.follow==='online') padFollowKind=q.follow;
     if(Array.isArray(q.bindings)) padBindings=padApplySaved(q.bindings, true);
