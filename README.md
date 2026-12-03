@@ -8,10 +8,12 @@
 
 | 下载项 | 用在哪 |
 |---|---|
-| `提词器-android-native-v1.0.0.apk` | 安卓手机 / 平板，约 51 MB，内置离线中文模型；自签名，安装时允许「未知来源」 |
-| `提词器-网页版离线包-v0.18.zip` | Windows 离线用：本地网页 + 启动器 + 本地服务 + 演示稿 + 按键工具，解压即用 |
+| `teleprompter-android-native-v1.0.0.apk` | 安卓原生版（仓库内同名中文文件），约 51 MB，内置离线中文模型；自签名，安装时允许「未知来源」 |
+| `teleprompter-web-offline-v0.18.zip` | 网页版离线包：本地网页 + 启动器 + 本地服务 + 演示稿 + 按键工具，解压即用 |
 | `index-v0.18.html` | 本地网页版单文件，可单独取用 |
 | `index-online.html` | 手机网页版单文件，需放在 https 站点下才能用麦克风 |
+
+> Release 资产名用 ASCII 是为了避免部分下载器对中文文件名乱码；内容与仓库里的文件完全一致。
 
 **手机免安装在线版**：<https://f1uke76.github.io/teleprompter/> —— https 托管，安卓 / iPhone 打开即可用麦克风跟读。
 
