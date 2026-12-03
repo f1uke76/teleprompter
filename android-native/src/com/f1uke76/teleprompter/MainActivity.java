@@ -84,6 +84,9 @@ public class MainActivity extends Activity implements DebugApi.Host {
 
     private FrameLayout root;
     private LinearLayout mainCol, content, topRow;
+    private FrameLayout stageBox;
+    private TextView hud;                 // 提词区左上角参数卡
+    private FrameLayout.LayoutParams hudBox;
     private ScrollView panelScroll;
     private TeleprompterView tv;
     private TextView status;
@@ -220,7 +223,27 @@ public class MainActivity extends Activity implements DebugApi.Host {
         panel = buildPanel();
         panel.setVisibility(View.GONE);
         content.addView(panel);
-        content.addView(tv);
+
+        /* 提词区：正文 + 左上角参数卡（只显示速度/快进字数/调速步长/翻页器绑定） */
+        stageBox = new FrameLayout(this);
+        stageBox.setBackgroundColor(Color.parseColor("#0E1117"));
+        stageBox.addView(tv, new FrameLayout.LayoutParams(-1, -1));
+        hud = new TextView(this);
+        hud.setTextColor(Color.parseColor("#CFD6E4"));
+        hud.setTextSize(10.5f);
+        hud.setLineSpacing(dip(1), 1f);
+        hud.setPadding(dip(9), dip(6), dip(9), dip(7));
+        GradientDrawable hudBg = new GradientDrawable();
+        hudBg.setColor(Color.parseColor("#B3000000"));
+        hudBg.setCornerRadius(dip(7));
+        hudBg.setStroke(dip(1), Color.parseColor("#2A3242"));
+        hud.setBackground(hudBg);
+        hud.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * 0.62f));
+        hudBox = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
+        hudBox.leftMargin = dip(10);
+        hudBox.topMargin = dip(8);
+        stageBox.addView(hud, hudBox);
+        content.addView(stageBox, new LinearLayout.LayoutParams(0, -1, 1f));
         mainCol.addView(content, new LinearLayout.LayoutParams(-1, 0, 1f));
 
         /* 底栏 */
@@ -309,14 +332,17 @@ public class MainActivity extends Activity implements DebugApi.Host {
         if (landscape) {
             int pw = Math.min((int) (w * 0.42f), dip(460));
             panel.setLayoutParams(new LinearLayout.LayoutParams(pw, -1));
-            tv.setLayoutParams(new LinearLayout.LayoutParams(0, -1, 1f));
+            stageBox.setLayoutParams(new LinearLayout.LayoutParams(0, -1, 1f));
             topRow.setPadding(dip(30), dip(6), dip(6), dip(6));  // 横屏刘海常在左侧
+            if (hudBox != null) hudBox.leftMargin = dip(30);     // 参数卡避开刘海
         } else {
             int ph = (int) (h * 0.42f);
             panel.setLayoutParams(new LinearLayout.LayoutParams(-1, ph));
-            tv.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, 1f));
+            stageBox.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, 1f));
             topRow.setPadding(dip(6), dip(6), dip(6), dip(6));
+            if (hudBox != null) hudBox.leftMargin = dip(10);
         }
+        if (hud != null && hudBox != null) hud.setLayoutParams(hudBox);
         Logger.i("ui", "orientation=" + (landscape ? "landscape" : "portrait")
                 + " screen=" + w + "x" + h + " panel=" + (landscape ? panel.getWidth() : panel.getHeight()));
     }
@@ -460,6 +486,7 @@ public class MainActivity extends Activity implements DebugApi.Host {
             cb.setOnCheckedChangeListener((b, on) -> {
                 bind.enabled = on;
                 savePad();
+                updateHud();
                 Logger.i("pad", bind.id + " enabled=" + on);
             });
             r.addView(cb);
@@ -733,6 +760,26 @@ public class MainActivity extends Activity implements DebugApi.Host {
 
         sp.edit().putFloat("size", sizeSp).putFloat("lh", lhVal)
                 .putFloat("ay", ayVal).putFloat("ax", axVal).apply();
+        updateHud();
+    }
+
+    /** 提词区左上角参数卡：只放速度 / 快进字数 / 调速步长 / 翻页器绑定 */
+    private void updateHud() {
+        if (hud == null) return;
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format("速度 %.1f 字/秒    快进 %.2f 字    调速 %.2f",
+                tv.getCps(), seekChars, volStep));
+        if (pad != null && !pad.isEmpty()) {
+            sb.append('\n').append("翻页器  ");
+            for (int i = 0; i < pad.size(); i++) {
+                PadConfig.Bind b = pad.get(i);
+                if (i > 0) sb.append(" · ");
+                sb.append(b.keyName).append('→')
+                        .append(b.enabled ? PadConfig.labelOf(b.action) : "关");
+            }
+        }
+        hud.setText(sb.toString());
+        hud.setVisibility(View.VISIBLE);
     }
 
     private Button btn(String text, View.OnClickListener l) {
@@ -1169,6 +1216,7 @@ public class MainActivity extends Activity implements DebugApi.Host {
         if (sbSpeed != null) sbSpeed.setProgress(Math.round((v - 2f) / 5f * 50f));
         if (etCps != null && !etCps.hasFocus()) etCps.setText(String.format("%.1f", v));
         save("cps", v);
+        updateHud();
     }
 
     private void commitCpsInput() {
@@ -1191,6 +1239,7 @@ public class MainActivity extends Activity implements DebugApi.Host {
         etSeekChars.setText(String.format("%.2f", seekChars));
         sbSeekChars.setProgress(Math.round((seekChars - 1f) / 0.05f));
         sp.edit().putFloat("seekChars", seekChars).apply();
+        updateHud();
     }
 
     private void commitVolStep() {
@@ -1202,6 +1251,7 @@ public class MainActivity extends Activity implements DebugApi.Host {
         etVolStep.setText(String.format("%.2f", volStep));
         sbVolStep.setProgress(Math.round((volStep - 0.05f) / 0.05f));
         sp.edit().putFloat("volStep", volStep).apply();
+        updateHud();
     }
 
     /* ==================== 配置 ==================== */
@@ -1268,6 +1318,7 @@ public class MainActivity extends Activity implements DebugApi.Host {
                             bind.action = PadConfig.ACTION_KEYS[which];
                             target.setText(PadConfig.labelOf(bind.action));
                             savePad();
+                            updateHud();
                             Logger.i("pad", bind.id + " action=" + bind.action);
                             d.dismiss();
                         })

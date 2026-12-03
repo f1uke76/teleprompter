@@ -382,20 +382,17 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
 
             boolean isActive = (i == activeLine);
             /*
-             * 当前词高亮（对齐网页版 anchorWordX 的视觉）：
-             * 高亮块**左边缘直接钉在锚点**（网页版 tk.style.left = anchorXpx()），
-             * 宽度取当前词宽，只有文字在块下面从右往左滑过。
-             * 之前用 tx + 词首 x 算块位置，块会随当前字符在词内前进而左移、跨词时又跳回，
-             * 看起来就是「锚点没固定」——核心功能不对。
+             * 当前词高亮（与网页版 v0.19 一致）：高亮块贴在**当前词**上，随文字一起走。
+             * 它的作用是「跟读时提示现在识别到哪个词」，所以必须跟着词移动，不能钉在锚点上。
+             * 锚点是另一回事：文字行按当前字符对齐锚点（见 updateActive），由 tx 负责。
              */
             if (highlightOn && isActive && activeTok >= 0 && activeTok < doc.toks.size()) {
                 ScriptParser.Token t = doc.toks.get(activeTok);
                 if (t.line == i) {
                     int a = t.s - ln.s, b = t.e - ln.s, len = ln.e - ln.s;
                     if (a >= 0 && b <= len && ln.cx != null) {
-                        float wordW = Math.max(ln.cx[b] - ln.cx[a], textSizePx * 1.6f);
-                        float x1 = anchorXpx();
-                        float x2 = x1 + wordW;
+                        float x1 = x + ln.cx[a];
+                        float x2 = x + ln.cx[b];
                         float pad = textSizePx * 0.08f;
                         rTmp.set(x1 - pad, cy - lineH * 0.5f + 2, x2 + pad, cy + lineH * 0.5f - 2);
                         canvas.drawRoundRect(rTmp, textSizePx * 0.16f, textSizePx * 0.16f, pHl);
@@ -582,25 +579,31 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
         if (listener != null) listener.onTick(frac, activeLine, doc.lines.size());
     }
 
-    /** 锚点调试读数：锚点比例/像素、当前行偏移、高亮块左边缘（应恒等于锚点） */
+    /** 锚点调试读数：锚点比例/像素、当前行偏移、高亮块位置（块跟随当前词） */
     public String debugAnchor() {
         ScriptParser.Line ln = (activeLine >= 0 && activeLine < doc.lines.size())
                 ? doc.lines.get(activeLine) : null;
-        float hlX = -1, hlW = -1;
+        float hlX = -1, hlW = -1, charX = -1;
         if (ln != null && ln.cx != null && activeTok >= 0 && activeTok < doc.toks.size()) {
             ScriptParser.Token t = doc.toks.get(activeTok);
             if (t.line == activeLine) {
                 int a = Math.max(0, Math.min(ln.cx.length - 1, t.s - ln.s));
                 int b = Math.max(0, Math.min(ln.cx.length - 1, t.e - ln.s));
-                hlX = anchorXpx();
-                hlW = Math.max(ln.cx[b] - ln.cx[a], textSizePx * 1.6f);
+                hlX = ln.tx + ln.cx[a];
+                hlW = ln.cx[b] - ln.cx[a];
             }
+            int ci = Math.max(0, Math.min(ln.cx.length - 1, (int) Math.floor(posChar) - ln.s));
+            charX = ln.tx + ln.cx[ci];
         }
         return String.format(java.util.Locale.US,
-                "anchorX=%.0f%%(%.0fpx) viewW=%d pos=%.1f line=%d inLine=%.1f tx=%.1f hlX=%.1f hlW=%.1f drift=%.1f",
+                "anchorX=%.0f%%(%.0fpx) viewW=%d pos=%.1f line=%d s=%d inLine=%.1f tx=%.1f charX=%.1f hlX=%.1f hlW=%.1f drift=%.1f xAt=%.1f cx[c]=%.1f",
                 anchorXRatio * 100f, anchorXpx(), getWidth(), posChar, activeLine,
-                ln == null ? -1f : (posChar - ln.s), ln == null ? 0f : ln.tx, hlX, hlW,
-                hlX < 0 ? 0f : (hlX - anchorXpx()));
+                ln == null ? -1 : ln.s,
+                ln == null ? -1f : (posChar - ln.s), ln == null ? 0f : ln.tx, charX, hlX, hlW,
+                charX < 0 ? 0f : (charX - anchorXpx()),
+                ln == null ? -1f : xAt(ln, posChar - ln.s),
+                ln == null || ln.cx == null ? -1f
+                        : ln.cx[Math.max(0, Math.min(ln.cx.length - 1, (int) Math.floor(posChar) - ln.s))]);
     }
 
     private static float clamp(float v, float a, float b) { return v < a ? a : (v > b ? b : v); }

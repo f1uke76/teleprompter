@@ -11,6 +11,25 @@
   *{box-sizing:border-box;}
   html,body{margin:0;height:100%;font-family:"微软雅黑","Microsoft YaHei",sans-serif;background:var(--panel);color:var(--fg);}
   #app{display:flex;flex-direction:column;height:100vh;overflow:hidden;}
+  /* v0.21：主体 = 设置栏 + 舞台，设置栏挤压舞台（不是浮层） */
+  #main{flex:1;display:flex;min-height:0;min-width:0;}
+  #settingsPanel{display:none;overflow-y:auto;background:#0b0c10;padding:10px 12px 18px;}
+  #settingsPanel.open{display:block;}
+  @media (orientation:landscape){
+    #settingsPanel{width:42%;max-width:560px;border-right:1px solid #262b34;}
+  }
+  @media (orientation:portrait){
+    #settingsPanel{width:100%;height:42%;border-bottom:1px solid #262b34;}
+  }
+  #settingsPanel .sec{margin:0 0 12px;}
+  #settingsPanel .sec-h{font-size:11.5px;font-weight:700;letter-spacing:.5px;color:#f0b429;
+    margin:0 0 6px;padding-bottom:4px;border-bottom:1px solid #23272f;}
+  #settingsPanel .frow{display:flex;align-items:center;gap:7px;margin:5px 0;}
+  #settingsPanel .frow.wrap{flex-wrap:wrap;}
+  #settingsPanel .frow>label:first-child{font-size:12px;color:#cfd6e4;width:52px;flex:none;}
+  #settingsPanel .frow input[type=range]{flex:1;width:auto;min-width:80px;}
+  #settingsPanel .frow .num{width:62px;height:28px;}
+  #settingsPanel .frow .unit{min-width:30px;font-size:11.5px;}
 
   /* 顶部工具栏 */
   #toolbar{
@@ -28,6 +47,7 @@
   #fileWarn a{color:#8fd3ff;text-decoration:underline;cursor:pointer;}
   #fileWarn button{background:none;border:none;color:#ffd98a;font-size:15px;cursor:pointer;padding:0 4px;font-weight:400;height:22px;min-height:22px;}
   #toolbar label{font-size:12px;opacity:.8;}
+  #toolbar .grp{margin:0;}
   /* v0.12：所有控件统一高度/圆角/字号，按钮宽度不随文字变化而跳动 */
   button,select,input[type=file]::file-selector-button{
     height:30px;min-height:30px;padding:0 12px;font-size:13px;font-weight:600;
@@ -42,6 +62,7 @@
   select{background:var(--panel);color:var(--fg);border:1px solid #444;font-weight:400;padding:0 8px;}
   /* v0.14：滑块 + 数字框 + 单位 三件套在字号/行距/速度三处完全一致 */
   #toolbar input[type=range]{width:100px;vertical-align:middle;margin:0;}
+  #settingsPanel input[type=range]{vertical-align:middle;margin:0;accent-color:var(--accent);}
   .num{
     width:64px;height:30px;background:var(--panel);color:var(--fg);border:1px solid #444;border-radius:7px;
     padding:0 6px;font-size:13px;text-align:center;font-family:inherit;font-variant-numeric:tabular-nums;
@@ -52,9 +73,11 @@
   .unit{font-size:12px;min-width:34px;text-align:left;opacity:.6;white-space:nowrap;}
   .val{font-size:12px;min-width:38px;text-align:center;opacity:.85;}
   /* 会变文字的按钮固定宽度，避免点一下整排控件乱跳 */
-  #autoBtn{min-width:78px;}
-  #micBtn{min-width:124px;}
-  #offlineBtn{min-width:124px;}
+  #autoBtn{min-width:74px;}
+  #micBtn{min-width:86px;}
+  #offlineBtn{min-width:86px;}
+  #setBtn{min-width:84px;}
+  #setBtn.on{background:#2e9e5b;color:#fff;border-color:#2e9e5b;}
   #hlBtn{min-width:112px;}
   #anchorBtn{min-width:108px;}
   #expCfgBtn,#impCfgBtn{min-width:104px;}
@@ -70,8 +93,13 @@
   #statusChip.exp::before{background:#c08a2d;box-shadow:0 0 8px #c08a2d;}
 
   /* 舞台 */
-  #stage{position:relative;flex:1;background:var(--bg);overflow:hidden;}
-  #scriptWrap{position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;scroll-behavior:auto;z-index:1;}
+  #stage{position:relative;flex:1;background:var(--bg);overflow:hidden;min-width:0;min-height:0;}
+  /* v0.21：提词区左上角参数卡（只显示速度 / 快进字数 / 调速步长 / 翻页器绑定） */
+  #hud{position:absolute;left:12px;top:10px;z-index:5;pointer-events:none;
+    background:rgba(0,0,0,.72);border:1px solid #2a3242;border-radius:8px;
+    padding:6px 10px;font-size:11.5px;line-height:1.55;color:#cfd6e4;
+    white-space:pre;max-width:62%;overflow:hidden;}
+  #scriptWrap{position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;scroll-behavior:auto;}
   #script{
     white-space:nowrap;line-height:1.55;
     padding:35vh 0 65vh 0;color:var(--fg);font-size:48px;
@@ -88,14 +116,8 @@
   .ln .seg+.seg{margin-left:.26em;}
   #script.focus .ln{opacity:.45;}
   #script.focus .ln.on{opacity:1;}
-  /* v0.20：高亮底色改为「固定框」（#hlBox），钉在横向锚点上，文字从框下滑过；
-     行内 span 只保留，不再画底色 */
-  #script .hlw{background:none;box-shadow:none;}
-  #script .hlw-next{background:none;}
-  #hlBox{position:absolute;left:30%;top:0;width:120px;height:60px;pointer-events:none;
-    background:rgba(255,196,0,.62);border-radius:6px;box-shadow:0 0 14px rgba(255,196,0,.4);z-index:0;}
-  #hlBox.hide{display:none;}
-  body.hl-off #hlBox{display:none;}
+  #script .hlw{background:rgba(255,196,0,.62);border-radius:6px;box-shadow:0 0 14px rgba(255,196,0,.4);}
+  #script .hlw-next{background:rgba(255,214,0,.16);border-radius:6px;}
   /* v0.4：高亮开关（只去掉底色，span 仍保留，横滚靠它测位置） */
   body.hl-off #script .hlw{background:none;box-shadow:none;}
   body.hl-off #script .hlw-next{background:none;}
@@ -135,12 +157,17 @@
 
 
   /* ===== v0.15 翻页器面板 ===== */
-  #padPanel{
-    position:absolute;left:14px;top:14px;z-index:36;width:378px;max-height:calc(100vh - 160px);overflow:auto;
-    background:rgba(18,20,26,.95);border:1px solid #3a3f4b;border-radius:12px;padding:12px 14px 12px;
-    box-shadow:0 10px 30px rgba(0,0,0,.5);backdrop-filter:blur(8px);display:none;
+  /* v0.21：原浮层改成设置栏里的普通分区 */
+  #settingsPanel #padPanel,#settingsPanel #anchorPanel{
+    position:static;width:auto;max-height:none;overflow:visible;display:block;
+    background:none;border:none;border-radius:0;box-shadow:none;backdrop-filter:none;
+    padding:0;margin:0 0 12px;
   }
-  #padPanel.show{display:block;}
+  #settingsPanel #padPanel .hd,#settingsPanel #anchorPanel .hd{
+    font-size:11.5px;color:#f0b429;font-weight:700;letter-spacing:.5px;
+    border-bottom:1px solid #23272f;padding-bottom:4px;margin:0 0 6px;}
+  #settingsPanel #padPanel .hd .badge,#settingsPanel #anchorPanel .hd .badge{display:none;}
+  #settingsPanel #padPanel .hd button.x,#settingsPanel #anchorPanel .hd button.x{display:none;}
   #padPanel .hd{display:flex;align-items:center;justify-content:space-between;font-size:13px;font-weight:700;
     margin-bottom:8px;color:#fff;}
   #padPanel .hd .badge{font-size:10px;font-weight:600;color:#1b1300;background:#f0b429;padding:1px 6px;border-radius:999px;margin-left:6px;}
@@ -177,7 +204,7 @@
   #padBtn{min-width:112px;}
   body.pad-on #padBtn{background:#2e9e5b;color:#fff;border-color:#2e9e5b;}
 
-  #toast{position:absolute;left:50%;top:16px;transform:translateX(-50%);z-index:35;
+  #toast{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);z-index:35;
     background:rgba(18,20,26,.92);border:1px solid #3a3f4b;color:#eee;padding:9px 18px;border-radius:14px;
     font-size:13px;line-height:1.55;opacity:0;transition:opacity .3s;pointer-events:none;white-space:normal;
     max-width:min(90vw,760px);text-align:center;}
@@ -188,12 +215,7 @@
   #readLine::before{content:"";position:absolute;left:0;top:-5px;width:0;height:0;
     border-left:9px solid var(--line);border-top:6px solid transparent;border-bottom:6px solid transparent;}
   #readLine.hide{display:none;}
-  #anchorPanel{
-    position:absolute;right:14px;top:14px;z-index:36;width:288px;
-    background:rgba(18,20,26,.92);border:1px solid #3a3f4b;border-radius:12px;padding:12px 14px 13px;
-    box-shadow:0 10px 30px rgba(0,0,0,.5);backdrop-filter:blur(8px);display:none;
-  }
-  #anchorPanel.show{display:block;}
+
   #anchorPanel .hd{display:flex;align-items:center;justify-content:space-between;font-size:13px;font-weight:700;margin-bottom:10px;color:#fff;}
   #anchorPanel .hd .badge{font-size:10px;font-weight:600;color:#1b1300;background:#f0b429;padding:1px 6px;border-radius:999px;margin-left:6px;}
   #anchorPanel .hd .x{background:none;border:none;color:#9aa3b5;font-size:18px;line-height:1;padding:0 2px;cursor:pointer;}
@@ -211,77 +233,19 @@
 <div id="app">
   <div id="toolbar">
     <div class="grp">
-      <button id="openBtn">打开文档</button>
+      <button id="openBtn" class="ghost">📂 打开</button>
       <input type="file" id="fileInput" accept=".docx,.txt" hidden>
-      <button class="ghost" id="pasteBtn">粘贴文本</button>
+      <button class="ghost" id="pasteBtn">📋 粘贴</button>
     </div>
 
     <div class="grp">
-      <button id="anchorBtn" class="ghost">⚓ 锚点位置</button>
-      <span class="val" style="opacity:.55">v0.16</span>
+      <button id="autoBtn" class="ghost">▶ 自动</button>
+      <button id="micBtn" class="ghost">🎤 在线</button>
+      <button id="offlineBtn" class="ghost">🎧 离线</button>
+      <button id="setBtn" class="ghost" title="排版 / 锚点 / 滚动 / 翻页器 / 配置">⚙ 设置</button>
     </div>
 
-    <div class="grp">
-      <label>字体</label>
-      <select id="fontSel" style="min-width:130px">
-        <option>微软雅黑</option><option>等线</option><option>黑体</option>
-        <option>宋体</option><option>楷体</option><option>仿宋</option>
-        <option>幼圆</option><option>隶书</option><option>华文中宋</option>
-        <option>Arial</option><option>Times New Roman</option><option>Verdana</option>
-        <option>Tahoma</option><option>Georgia</option><option>Courier New</option>
-        <option>sans-serif</option><option>serif</option>
-      </select>
-    </div>
-
-    <!-- v0.14：字号 / 行距 / 速度 三组控件结构完全一致：滑块 + 数字框 + 单位 -->
-    <div class="grp">
-      <label>字号</label>
-      <input type="range" id="sizeRange" min="20" max="180" step="1" value="48">
-      <input type="number" id="sizeNum" class="num" min="20" max="180" step="1" value="48">
-      <span class="unit">px</span>
-    </div>
-
-    <div class="grp">
-      <label>行距</label>
-      <input type="range" id="lhRange" min="1.1" max="2.4" step="0.1" value="1.5">
-      <input type="number" id="lhNum" class="num" min="1.1" max="2.4" step="0.1" value="1.5">
-      <span class="unit">倍</span>
-    </div>
-
-    <div class="grp">
-      <label>自动滚动</label>
-      <button id="autoBtn" class="ghost">▶ 开始</button>
-      <input type="range" id="speedRange" min="2" max="7" step="0.1" value="3">
-      <input type="number" id="speedNum" class="num" min="2" max="7" step="0.1" value="3">
-      <span class="unit">字/秒</span>
-    </div>
-
-    <div class="grp">
-      <button id="micBtn" class="ghost">🎤 在线跟读</button>
-      <button id="offlineBtn" class="ghost">🎧 离线跟读</button>
-    </div>
-
-    <div class="grp">
-      <button id="padBtn" class="ghost" title="开启后按键只由提词器接收（不再触发浏览器滚动）">🎮 翻页器</button>
-      <button id="padCfgBtn" class="ghost" title="按键绑定设置" style="min-width:34px;padding:0 8px;">⚙</button>
-    </div>
-
-    <div class="grp">
-      <span id="statusChip">待机</span>
-    </div>
-
-    <div class="grp">
-      <button id="hlBtn" class="ghost on" title="开关朗读时的词语高亮">🖍 词语高亮</button>
-      <button id="fsBtn" class="ghost">⛶ 全屏</button>
-      <button id="resetBtn" class="ghost">↺ 复位</button>
-      <button id="helpBtn" class="ghost">?</button>
-    </div>
-
-    <div class="grp">
-      <button id="expCfgBtn" class="ghost" title="把字体/字号/滚动速度/锚点等设置导出为文件">⬇ 导出配置</button>
-      <button id="impCfgBtn" class="ghost" title="从配置文件恢复所有设置">⬆ 导入配置</button>
-      <input type="file" id="cfgInput" accept=".json,application/json" hidden>
-    </div>
+    <div class="grp" style="margin-left:auto"><span id="statusChip">待机</span></div>
   </div>
 
   <!-- v0.9：仅在 file:// 打开时显示 -->
@@ -292,16 +256,44 @@
     <button id="fileWarnClose" title="关闭提示">×</button>
   </div>
 
-  <div id="stage">
-    <div id="scriptWrap">
-      <div id="script">正在载入演示稿…\n\n若长时间没有内容：请点左上角「打开文档」选择 Word(.docx) 或文本(.txt)，或点「粘贴文本」直接输入讲稿。\n\n三种使用方式（可随时互相切换）：\n• 自动滚动：按设定速度匀速滚动，像朗读一样连续滑动。\n• 在线跟读：用浏览器自带语音识别，中文准确，需联网 + Chrome / Edge。\n• 离线跟读：首次会从网络下载中文模型（约 40MB），之后可断网使用。\n\n朗读时，讲稿会自动滚动到您正在读的位置；点正文任意一个字可直接跳转。</div>
-    </div>
-    <div id="readLine"></div>
-    <div id="anchorTick"></div>
-    <div id="hlBox" class="hide"></div>
-    <div class="drop" id="drop">松开以加载文档</div>
-    <div id="toast"></div>
+  <div id="main">
+    <div id="settingsPanel">
+      <div class="sec">
+        <div class="sec-h">排版</div>
+        <div class="frow">
+          <label>字体</label>
+          <select id="fontSel" style="flex:1">
+            <option>微软雅黑</option><option>等线</option><option>黑体</option>
+            <option>宋体</option><option>楷体</option><option>仿宋</option>
+            <option>幼圆</option><option>隶书</option><option>华文中宋</option>
+            <option>Arial</option><option>Times New Roman</option><option>Verdana</option>
+            <option>Tahoma</option><option>Georgia</option><option>Courier New</option>
+            <option>sans-serif</option><option>serif</option>
+          </select>
+        </div>
+        <div class="frow">
+          <label>字号</label>
+          <input type="range" id="sizeRange" min="20" max="180" step="1" value="48">
+          <input type="number" id="sizeNum" class="num" min="20" max="180" step="1" value="48">
+          <span class="unit">px</span>
+        </div>
+        <div class="frow">
+          <label>行距</label>
+          <input type="range" id="lhRange" min="1.1" max="2.4" step="0.1" value="1.5">
+          <input type="number" id="lhNum" class="num" min="1.1" max="2.4" step="0.1" value="1.5">
+          <span class="unit">倍</span>
+        </div>
+      </div>
 
+      <div class="sec">
+        <div class="sec-h">自动滚动</div>
+        <div class="frow">
+          <label>速度</label>
+          <input type="range" id="speedRange" min="2" max="7" step="0.1" value="3">
+          <input type="number" id="speedNum" class="num" min="2" max="7" step="0.1" value="3">
+          <span class="unit">字/秒</span>
+        </div>
+      </div>
 
     <div id="padPanel">
       <div class="hd">
@@ -386,6 +378,39 @@
         <b>语速跟随</b>：调小 = 速度更稳、几乎不动；调大 = 语速一变立刻跟上。<br>
         <b>断线自动重连</b>：关掉后识别断线只停下、不自动重启（双击文件打开时，可避免朗读中反复询问麦克风）。<br>
         <kbd>Alt</kbd>+<kbd>↑</kbd><kbd>↓</kbd> 调上下 · <kbd>Alt</kbd>+<kbd>←</kbd><kbd>→</kbd> 调左右</div>
+    </div>
+
+      <div class="sec">
+        <div class="sec-h">显示</div>
+        <div class="frow wrap">
+          <button id="hlBtn" class="ghost on" title="开关朗读时的词语高亮">🖍 词语高亮</button>
+          <button id="fsBtn" class="ghost">⛶ 全屏</button>
+          <button id="resetBtn" class="ghost">↺ 复位</button>
+          <button id="helpBtn" class="ghost">? 说明</button>
+        </div>
+      </div>
+
+      <div class="sec">
+        <div class="sec-h">配置</div>
+        <div class="frow wrap">
+          <button id="expCfgBtn" class="ghost" title="把字体/字号/滚动速度/锚点等设置导出为文件">⬇ 导出</button>
+          <button id="impCfgBtn" class="ghost" title="从配置文件恢复所有设置">⬆ 导入</button>
+          <input type="file" id="cfgInput" accept=".json,application/json" hidden>
+        </div>
+      </div>
+    </div>
+
+    <div id="stage">
+      <div id="scriptWrap">
+      <div id="script">正在载入演示稿…\n\n若长时间没有内容：请点左上角「打开文档」选择 Word(.docx) 或文本(.txt)，或点「粘贴文本」直接输入讲稿。\n\n三种使用方式（可随时互相切换）：\n• 自动滚动：按设定速度匀速滚动，像朗读一样连续滑动。\n• 在线跟读：用浏览器自带语音识别，中文准确，需联网 + Chrome / Edge。\n• 离线跟读：首次会从网络下载中文模型（约 40MB），之后可断网使用。\n\n朗读时，讲稿会自动滚动到您正在读的位置；点正文任意一个字可直接跳转。</div>
+    </div>
+    <div id="readLine"></div>
+    <div id="anchorTick"></div>
+    <div class="drop" id="drop">松开以加载文档</div>
+    <div id="toast"></div>
+
+
+    <div id="hud"></div>
     </div>
   </div>
 
@@ -1731,6 +1756,7 @@ function setSpeed(v){
   if(r) r.value=String(n);
   if(b) b.value=n.toFixed(1);      // 输入越界/多小数位时回填规范值
   localStorage.setItem('speed',n);
+  if(typeof updateHud==='function') updateHud();
 }
 function applySpeed(){ setSpeed(document.getElementById('speedRange').value); }
 /* ============ 提示 ============ */
@@ -2119,6 +2145,7 @@ function padSyncUi(){
   setv('padVolRange',padVolStep); setv('padVolNum',padVolStep);
   const fs=document.getElementById('padFollowSel'); if(fs) fs.value=padFollowKind;
   padRenderList();
+  if(typeof updateHud==='function') updateHud();
 }
 function padRenderList(){
   const host=document.getElementById('padList'); if(!host) return;
@@ -2196,30 +2223,22 @@ function padTogglePanel(force){
   if(show) padSyncUi();
 }
 
-let lastT=performance.now();
-/* ===== v0.20 固定高亮框 =====
-   锚点位置不动，只有文字从框下滑过。左边缘恒为 anchorXpx()，
-   宽度取当前词宽（不小于 1.6 个字号），每帧只更新 top/宽度。 */
-const hlBoxEl=document.getElementById('hlBox');
-let hlBoxSig='';
-function updateHlBox(){
-  if(!hlOn){ if(hlBoxSig!=='off'){ hlBoxSig='off'; hlBoxEl.classList.add('hide'); } return; }
-  const sp=script.querySelector('.hlw');
-  if(!sp){ if(hlBoxSig!=='off'){ hlBoxSig='off'; hlBoxEl.classList.add('hide'); } return; }
-  const r=sp.getBoundingClientRect(), st=stage.getBoundingClientRect();
-  const fs=parseFloat(getComputedStyle(script).fontSize)||48;
-  if(r.bottom<st.top-4||r.top>st.bottom+4){ if(hlBoxSig!=='off'){ hlBoxSig='off'; hlBoxEl.classList.add('hide'); } return; }
-  const ax=anchorXpx();
-  const sig=ax+'|'+(r.top-st.top).toFixed(1)+'|'+r.width.toFixed(1)+'|'+r.height.toFixed(1);
-  if(sig===hlBoxSig) return;                       // 只在变化时写样式，避免每帧重排
-  hlBoxSig=sig;
-  hlBoxEl.classList.remove('hide');
-  hlBoxEl.style.left=ax+'px';
-  hlBoxEl.style.top=(r.top-st.top)+'px';
-  hlBoxEl.style.width=Math.max(r.width*1.05, fs*1.6)+'px';
-  hlBoxEl.style.height=r.height+'px';
+/* ===== v0.21 提词区左上角参数卡 =====
+   只显示四项：滚动速度 / 快进字数 / 调速步长 / 翻页器按键绑定 */
+function updateHud(){
+  const el=document.getElementById('hud'); if(!el) return;
+  const HUD_SHORT={seekFwd:'快进',seekBack:'快退',speedUp:'加速',speedDown:'减速',
+                   togglePlay:'开始/暂停',follow:'切跟读',auto:'切自动',none:'关'};
+  const HUD_KEY={k1:'上一页',k2:'下一页',k3:'音量+',k4:'音量-',k6:'Tab'};
+  const l1='速度 '+speed.toFixed(1)+' 字/秒    快进 '+padTapChars.toFixed(2)+' 字    调速 '+padVolStep.toFixed(2);
+  const l2='翻页器  '+padBindings.map(b=>{
+    const k=HUD_KEY[b.id]||b.name||'?';
+    return k+'→'+(b.enabled?(HUD_SHORT[b.tap]||'不动作'):'关');
+  }).join(' · ');
+  el.textContent=l1+'\n'+l2;
 }
 
+let lastT=performance.now();
 function tick(now){
   const dt=Math.min(0.05,Math.max(0.001,(now-lastT)/1000)); lastT=now;
   const follow=(recRunning||voskRunning||following);
@@ -2247,7 +2266,6 @@ function tick(now){
 
   stepVertical(dt);
   stepHorizontal(dt);
-  updateHlBox();          // 固定高亮框：left 恒为锚点，随当前词换行只更新 top/宽度
 
   if(now-rateHudT>250){ rateHudT=now; updateRateHud(); }
   requestAnimationFrame(tick);
@@ -2290,8 +2308,19 @@ document.getElementById('autoBtn').onclick=switchToAuto;
 document.getElementById('micBtn').onclick=switchToOnline;
 document.getElementById('offlineBtn').onclick=switchToOffline;
 /* ===== v0.15 翻页器 ===== */
-document.getElementById('padBtn').onclick=()=>padToggle();
-document.getElementById('padCfgBtn').onclick=()=>padTogglePanel();
+/* v0.21：设置全部并入设置栏，顶栏只留「⚙ 设置」 */
+const settingsPanelEl=document.getElementById('settingsPanel');
+let settingsOpen=false;
+function toggleSettings(force){
+  const show=(force===undefined)?!settingsOpen:!!force;
+  settingsOpen=show;
+  settingsPanelEl.classList.toggle('open',show);
+  const b=document.getElementById('setBtn'); if(b) b.classList.toggle('on',show);
+  if(show) padSyncUi();
+  /* 设置栏是挤压布局：宽度/高度一变，锚点像素位置与行宽都要按新尺寸重算 */
+  setTimeout(()=>applyAnchor(),260);
+}
+document.getElementById('setBtn').onclick=()=>toggleSettings();
 document.getElementById('padClose').onclick=()=>padTogglePanel(false);
 document.getElementById('padOnCheck').onchange=e=>padToggle(e.target.checked);
 document.getElementById('padFollowSel').onchange=e=>{
@@ -2319,14 +2348,17 @@ document.getElementById('resetBtn').onclick=()=>{
   searchFrom=0; tokCursor=0; lastHLKey=-1; spokenText=''; pendingT=null; updateProgress();
   setStatus(autoScroll?'自动滚动中':'待机', autoScroll?'live':'');
 };
-document.getElementById('fsBtn').onclick=()=>{ if(!document.fullscreenElement) stage.requestFullscreen(); else document.exitFullscreen(); };
+document.getElementById('fsBtn').onclick=()=>{
+  if(!document.fullscreenElement) document.getElementById('app').requestFullscreen();
+  else document.exitFullscreen();
+};
 
 /* ===== v0.2 阅读锚点面板 ===== */
 const anchorPanel=document.getElementById('anchorPanel');
 function toggleAnchorPanel(force){
   const show=(force===undefined)?!anchorPanel.classList.contains('show'):!!force;
   anchorPanel.classList.toggle('show',show);
-  document.getElementById('anchorBtn').classList.toggle('on',show);
+  const ab=document.getElementById('anchorBtn'); if(ab) ab.classList.toggle('on',show);
 }
 function syncAnchorInputs(){
   document.getElementById('anchorYRange').value=Math.round(anchorRatio*100);
@@ -2336,7 +2368,8 @@ function syncAnchorInputs(){
   localStorage.setItem('v02.anchorY',Math.round(anchorRatio*100));
   localStorage.setItem('v02.anchorX',Math.round(anchorXRatio*100));
 }
-document.getElementById('anchorBtn').onclick=()=>toggleAnchorPanel();
+const anchorBtnEl=document.getElementById('anchorBtn');
+if(anchorBtnEl) anchorBtnEl.onclick=()=>toggleAnchorPanel();
 document.getElementById('anchorClose').onclick=()=>toggleAnchorPanel(false);
 document.getElementById('anchorYRange').oninput=e=>{ anchorRatio=+e.target.value/100; syncAnchorInputs(); applyAnchor(); };
 document.getElementById('anchorXRange').oninput=e=>{ anchorXRatio=+e.target.value/100; syncAnchorInputs(); applyAnchor(); };
@@ -2482,7 +2515,6 @@ function setHlStyle(on){
   document.body.classList.toggle('hl-off',!hlOn);   // 只切样式，span 保留（横滚靠它测位置）
   if(hlBtn){ hlBtn.classList.toggle('on',hlOn); hlBtn.textContent=hlOn?'🖍 词语高亮':'🖍 高亮已关'; }
   localStorage.setItem('v03.hl',hlOn?'1':'0');
-  updateHlBox();                                    // 开关后立刻同步固定框
 }
 function toggleHl(){ setHlStyle(!hlOn); toast(hlOn?'词语高亮：开（读到哪个词就亮哪个）':'词语高亮：关（只保留整行聚焦）'); }
 if(hlBtn) hlBtn.onclick=toggleHl;
@@ -2641,6 +2673,8 @@ function importConfigFile(file){
   syncAnchorInputs(); applyAnchor(-1);
   /* v0.15：恢复翻页器设置 */
   padLoad();
+  padSyncUi();                       // 首次就渲染 5 键列表（原来要点开面板才渲染）
+  updateHud();                       // v0.21：参数卡首次填充
   /* v0.14：启动即载入默认演示稿（同目录的 docx，取不到用内置副本） */
   loadDefaultDoc();
 })();
