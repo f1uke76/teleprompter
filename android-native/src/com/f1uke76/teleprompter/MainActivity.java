@@ -9,10 +9,12 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
 import android.util.TypedValue;
@@ -20,7 +22,11 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.animation.Animation;
+import android.view.animation.TranslateAnimation;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
@@ -77,9 +83,12 @@ public class MainActivity extends Activity implements DebugApi.Host {
     };
 
     private FrameLayout root;
+    private LinearLayout mainCol, content, topRow;
+    private ScrollView panelScroll;
     private TeleprompterView tv;
     private TextView status;
     private LinearLayout panel, debugPanel;
+    private boolean landscape;
     private Button btnAuto, btnOnline, btnOffline;
     private SeekBar sbSpeed, sbSize, sbLh, sbAy, sbAx;
     private TextView lbSize, lbLh, lbAy, lbAx;
@@ -108,6 +117,7 @@ public class MainActivity extends Activity implements DebugApi.Host {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        applyFullscreen();
         Logger.init(this);
         sp = getSharedPreferences("tp", MODE_PRIVATE);
         pad = PadConfig.fromJson(sp.getString("pad", null));
@@ -130,6 +140,43 @@ public class MainActivity extends Activity implements DebugApi.Host {
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.parseColor("#0E1117"));
 
+        /* 纵向骨架：顶栏 / 主体 / 底栏。设置栏在主体里，和提词器互相挤占，不叠加 */
+        mainCol = new LinearLayout(this);
+        mainCol.setOrientation(LinearLayout.VERTICAL);
+        mainCol.setBackgroundColor(Color.parseColor("#0E1117"));
+        root.addView(mainCol, new FrameLayout.LayoutParams(-1, -1));
+
+        /* 顶栏：打开 / 粘贴 / 三模式 / 设置 */
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.VERTICAL);
+        top.setBackgroundColor(Color.parseColor("#E6161A22"));
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setPadding(dip(6), dip(6), dip(6), dip(6));
+
+        topRow.addView(btn("📂 打开", v -> openFile()));
+        topRow.addView(btn("📋 粘贴", v -> pasteDialog()));
+        btnAuto = btn("▶ 自动", v -> {
+            if (MODE_AUTO.equals(mode)) setMode(MODE_IDLE); else setMode(MODE_AUTO);
+        });
+        topRow.addView(btnAuto);
+        btnOnline = btn("🎤 在线", v -> {
+            if (MODE_ONLINE.equals(mode)) setMode(MODE_IDLE); else setMode(MODE_ONLINE);
+        });
+        topRow.addView(btnOnline);
+        btnOffline = btn("🎧 离线", v -> {
+            if (MODE_OFFLINE.equals(mode)) setMode(MODE_IDLE); else setMode(MODE_OFFLINE);
+        });
+        topRow.addView(btnOffline);
+        topRow.addView(btn("⚙ 设置", v -> togglePage("settings")));
+        hs.addView(topRow);
+        top.addView(hs);
+        mainCol.addView(top, new LinearLayout.LayoutParams(-1, -2));
+
+        /* 主体：横屏时左右分栏（设置栏在左），竖屏时上下分栏（设置栏在上） */
+        content = new LinearLayout(this);
         tv = new TeleprompterView(this);
         tv.setListener(new TeleprompterView.Listener() {
             @Override public void onTick(float frac, int line, int lineCount) {
@@ -142,38 +189,13 @@ public class MainActivity extends Activity implements DebugApi.Host {
                 Logger.i("mode", "auto end");
             }
         });
-        root.addView(tv, new FrameLayout.LayoutParams(-1, -1));
+        panel = buildPanel();
+        panel.setVisibility(View.GONE);
+        content.addView(panel);
+        content.addView(tv);
+        mainCol.addView(content, new LinearLayout.LayoutParams(-1, 0, 1f));
 
-        /* 顶栏：打开 / 粘贴 / 三模式 / 设置 */
-        LinearLayout top = new LinearLayout(this);
-        top.setOrientation(LinearLayout.VERTICAL);
-        top.setBackgroundColor(Color.parseColor("#E6161A22"));
-        HorizontalScrollView hs = new HorizontalScrollView(this);
-        hs.setHorizontalScrollBarEnabled(false);
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(dip(6), dip(6), dip(6), dip(6));
-
-        row.addView(btn("📂 打开", v -> openFile()));
-        row.addView(btn("📋 粘贴", v -> pasteDialog()));
-        btnAuto = btn("▶ 自动", v -> {
-            if (MODE_AUTO.equals(mode)) setMode(MODE_IDLE); else setMode(MODE_AUTO);
-        });
-        row.addView(btnAuto);
-        btnOnline = btn("🎤 在线", v -> {
-            if (MODE_ONLINE.equals(mode)) setMode(MODE_IDLE); else setMode(MODE_ONLINE);
-        });
-        row.addView(btnOnline);
-        btnOffline = btn("🎧 离线", v -> {
-            if (MODE_OFFLINE.equals(mode)) setMode(MODE_IDLE); else setMode(MODE_OFFLINE);
-        });
-        row.addView(btnOffline);
-        row.addView(btn("⚙ 设置", v -> togglePage("settings")));
-        hs.addView(row);
-        top.addView(hs);
-        root.addView(top, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
-
-        /* 底部状态栏 */
+        /* 底栏 */
         status = new TextView(this);
         status.setTextColor(Color.parseColor("#AEB8C9"));
         status.setTextSize(12);
@@ -182,33 +204,112 @@ public class MainActivity extends Activity implements DebugApi.Host {
         status.setPadding(dip(12), dip(7), dip(12), dip(8));
         status.setBackgroundColor(Color.parseColor("#B3161A22"));
         status.setText("待机 · 0%");
-        root.addView(status, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        mainCol.addView(status, new LinearLayout.LayoutParams(-1, -2));
 
-        /* 设置面板 */
-        panel = buildPanel();
-        panel.setVisibility(View.GONE);
-        FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
-        plp.bottomMargin = dip(36);
-        root.addView(panel, plp);
-
-        /* 调试面板（关于软件连点五次） */
+        /* 调试面板（关于软件连点五次）仍然整屏覆盖 */
         debugPanel = buildDebugPanel();
         debugPanel.setVisibility(View.GONE);
         root.addView(debugPanel, new FrameLayout.LayoutParams(-1, -1));
 
         setContentView(root);
+        applyLayoutForOrientation();
         paintModeButtons();
+    }
+
+    /** 横屏铺满整屏：隐藏状态栏/导航栏，内容延伸到刘海与挖孔区域 */
+    @SuppressWarnings("deprecation")
+    private void applyFullscreen() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController c = getWindow().getInsetsController();
+            if (c != null) {
+                c.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                c.setSystemBarsBehavior(
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            }
+        } else {
+            View decor = getWindow().getDecorView();
+            decor.setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(lp);
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) applyFullscreen();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration nc) {
+        super.onConfigurationChanged(nc);
+        applyFullscreen();
+        applyLayoutForOrientation();
+    }
+
+    /**
+     * 横屏：设置栏从左侧伸出，宽 42%（上限 460dp），提词器占剩余宽度；
+     * 竖屏：设置栏在顶栏下方展开，高 42%，提词器占剩余高度。
+     * 两者都是同一层级里互相挤压，不会盖住或模糊提词器。
+     */
+    private void applyLayoutForOrientation() {
+        landscape = getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_LANDSCAPE;
+        content.setOrientation(landscape ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+
+        int w = getResources().getDisplayMetrics().widthPixels;
+        int h = getResources().getDisplayMetrics().heightPixels;
+        if (landscape) {
+            int pw = Math.min((int) (w * 0.42f), dip(460));
+            panel.setLayoutParams(new LinearLayout.LayoutParams(pw, -1));
+            tv.setLayoutParams(new LinearLayout.LayoutParams(0, -1, 1f));
+            topRow.setPadding(dip(30), dip(6), dip(6), dip(6));  // 横屏刘海常在左侧
+        } else {
+            int ph = (int) (h * 0.42f);
+            panel.setLayoutParams(new LinearLayout.LayoutParams(-1, ph));
+            tv.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, 1f));
+            topRow.setPadding(dip(6), dip(6), dip(6), dip(6));
+        }
+        Logger.i("ui", "orientation=" + (landscape ? "landscape" : "portrait")
+                + " screen=" + w + "x" + h + " panel=" + (landscape ? panel.getWidth() : panel.getHeight()));
+    }
+
+    /** 侧边栏 / 下拉栏的滑入动画 */
+    private void animatePanelIn() {
+        int w = getResources().getDisplayMetrics().widthPixels;
+        int h = getResources().getDisplayMetrics().heightPixels;
+        Animation a = landscape
+                ? new TranslateAnimation(-Math.min((int) (w * 0.42f), dip(460)), 0, 0, 0)
+                : new TranslateAnimation(0, 0, -(int) (h * 0.42f), 0);
+        a.setDuration(220);
+        panel.startAnimation(a);
     }
 
     private LinearLayout buildPanel() {
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setBackgroundColor(Color.parseColor("#F2161A22"));
-        wrap.setPadding(dip(14), dip(8), dip(14), dip(8));
+        /* 不透明纯黑 + 细边框，和 #0E1117 的提词器背景明确区分，无毛玻璃 */
+        GradientDrawable panelBg = new GradientDrawable();
+        panelBg.setColor(Color.parseColor("#000000"));
+        panelBg.setStroke(dip(1), Color.parseColor("#2A3242"));
+        wrap.setBackground(panelBg);
+        wrap.setPadding(dip(12), dip(8), dip(12), dip(8));
 
-        ScrollView sv = new ScrollView(this);
+        panelScroll = new ScrollView(this);
+        panelScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(0, 0, 0, dip(28));   // 底部留白，滚到底时最后一项完整可见
 
         /* —— 速度：滑块 + 直接输入 —— */
         col.addView(section("滚动速度"));
@@ -344,15 +445,9 @@ public class MainActivity extends Activity implements DebugApi.Host {
         tvAbout.setOnClickListener(v -> onAboutClick());
         col.addView(tvAbout);
 
-        sv.addView(col);
-        wrap.addView(sv, new LinearLayout.LayoutParams(-1, dpHeight(0.62f)));
+        panelScroll.addView(col);
+        wrap.addView(panelScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
         return wrap;
-    }
-
-    /** 设置面板可用高度：按屏幕比例，避免小屏溢出 */
-    private int dpHeight(float ratio) {
-        int h = getResources().getDisplayMetrics().heightPixels;
-        return (int) (h * ratio);
     }
 
     private LinearLayout buildDebugPanel() {
@@ -628,8 +723,13 @@ public class MainActivity extends Activity implements DebugApi.Host {
 
     private void togglePage(String p) {
         if ("settings".equals(p)) {
-            page = panel.getVisibility() == View.VISIBLE ? "main" : "settings";
-            panel.setVisibility(panel.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+            boolean open = panel.getVisibility() != View.VISIBLE;
+            page = open ? "settings" : "main";
+            panel.setVisibility(open ? View.VISIBLE : View.GONE);
+            if (open) {
+                panelScroll.scrollTo(0, 0);
+                animatePanelIn();
+            }
         } else if ("debug".equals(p)) {
             boolean open = debugPanel.getVisibility() != View.VISIBLE;
             page = open ? "debug" : "main";
