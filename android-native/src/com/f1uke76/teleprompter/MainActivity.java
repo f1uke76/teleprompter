@@ -12,7 +12,10 @@ import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ClipDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -90,9 +93,9 @@ public class MainActivity extends Activity implements DebugApi.Host {
     private LinearLayout panel, debugPanel;
     private boolean landscape;
     private Button btnAuto, btnOnline, btnOffline;
-    private SeekBar sbSpeed, sbSize, sbLh, sbAy, sbAx;
+    private SeekBar sbSpeed, sbSize, sbLh, sbAy, sbAx, sbSeekChars, sbVolStep;
     private TextView lbSize, lbLh, lbAy, lbAx;
-    private EditText etCps;
+    private EditText etCps, etSeekChars, etVolStep;
     private Spinner spFont;
     private CheckBox cbHl;
     private TextView tvAbout;
@@ -109,6 +112,8 @@ public class MainActivity extends Activity implements DebugApi.Host {
 
     private float sizeSp = 32f, lhVal = 1.45f, ayVal = 42f, axVal = 18f;
     private int fontIdx = 0;
+    private int seekChars = 12;          // 快进/快退字数（网页版 padTapChars）
+    private float volStep = 0.1f;        // 翻页器调速步长（网页版 padVolStep）
     private List<PadConfig.Bind> pad;
     private int aboutHits;
     private long aboutFirstHit;
@@ -328,13 +333,14 @@ public class MainActivity extends Activity implements DebugApi.Host {
         speedRow.setGravity(Gravity.CENTER_VERTICAL);
         final SeekBar sbSpeedLocal = new SeekBar(this);
         sbSpeedLocal.setMax(50);
+        styleSlider(sbSpeedLocal);
         speedRow.addView(sbSpeedLocal, new LinearLayout.LayoutParams(0, dip(34), 1f));
         etCps = new EditText(this);
         etCps.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
         etCps.setTextSize(13);
         etCps.setGravity(Gravity.CENTER);
         etCps.setTextColor(Color.parseColor("#E8EDF6"));
-        etCps.setBackground(roundBg("#232936", 8));
+        etCps.setBackground(numBg());
         etCps.setPadding(dip(4), 0, dip(4), 0);
         speedRow.addView(etCps, new LinearLayout.LayoutParams(dip(66), dip(34)));
         TextView unit = new TextView(this);
@@ -437,6 +443,49 @@ public class MainActivity extends Activity implements DebugApi.Host {
             r.addView(cb);
             col.addView(r);
         }
+
+        /* —— 快进字数 / 音量步长（与网页版 padTapChars / padVolStep 一致） —— */
+        Triple seekT = addTriple(col, "快进字数（上一页/下一页）", 119, "字");
+        sbSeekChars = seekT.bar;
+        etSeekChars = seekT.num;
+        sbSeekChars.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
+                if (!fromUser) return;
+                seekChars = p + 1;
+                etSeekChars.setText(String.valueOf(seekChars));
+                sp.edit().putInt("seekChars", seekChars).apply();
+            }
+            public void onStartTrackingTouch(SeekBar s) { }
+            public void onStopTrackingTouch(SeekBar s) { }
+        });
+        etSeekChars.setOnEditorActionListener((v, actionId, e) -> {
+            commitSeekChars();
+            return true;
+        });
+        etSeekChars.setOnFocusChangeListener((v, has) -> {
+            if (!has) commitSeekChars();
+        });
+
+        Triple volT = addTriple(col, "音量步长（翻页器调速）", 19, "字/秒");
+        sbVolStep = volT.bar;
+        etVolStep = volT.num;
+        sbVolStep.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
+                if (!fromUser) return;
+                volStep = Math.round((0.05f + p * 0.05f) * 100) / 100f;
+                etVolStep.setText(String.format("%.2f", volStep));
+                sp.edit().putFloat("volStep", volStep).apply();
+            }
+            public void onStartTrackingTouch(SeekBar s) { }
+            public void onStopTrackingTouch(SeekBar s) { }
+        });
+        etVolStep.setOnEditorActionListener((v, actionId, e) -> {
+            commitVolStep();
+            return true;
+        });
+        etVolStep.setOnFocusChangeListener((v, has) -> {
+            if (!has) commitVolStep();
+        });
 
         /* —— 配置 / 关于 —— */
         LinearLayout ioRow = new LinearLayout(this);
@@ -623,6 +672,7 @@ public class MainActivity extends Activity implements DebugApi.Host {
     private SeekBar addSlider(LinearLayout parent, int max) {
         SeekBar sb = new SeekBar(this);
         sb.setMax(max);
+        styleSlider(sb);
         parent.addView(sb, new LinearLayout.LayoutParams(-1, dip(34)));
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
@@ -688,6 +738,75 @@ public class MainActivity extends Activity implements DebugApi.Host {
         g.setColor(Color.parseColor(color));
         g.setCornerRadius(dip(radiusDp));
         return g;
+    }
+
+    /** 网页版 .num：#16181d 底、#444 描边、7dp 圆角 */
+    private GradientDrawable numBg() {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(Color.parseColor("#16181D"));
+        g.setCornerRadius(dip(7));
+        g.setStroke(dip(1), Color.parseColor("#444444"));
+        return g;
+    }
+
+    /**
+     * 网页版 input[type=range] 观感：蓝色 thumb（--accent #3da9fc）+ 深灰细轨。
+     * 所有滑块共用，保证 app 内与网页端一致。
+     */
+    private void styleSlider(SeekBar sb) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor("#2A2F3A"));
+        bg.setCornerRadius(dip(2));
+        GradientDrawable fg = new GradientDrawable();
+        fg.setColor(Color.parseColor("#3DA9FC"));
+        fg.setCornerRadius(dip(2));
+        LayerDrawable ld = new LayerDrawable(new Drawable[]{
+                new ClipDrawable(bg, Gravity.START, ClipDrawable.HORIZONTAL),
+                new ClipDrawable(fg, Gravity.START, ClipDrawable.HORIZONTAL)});
+        ld.setId(0, android.R.id.background);
+        ld.setId(1, android.R.id.progress);
+        sb.setProgressDrawable(ld);
+
+        GradientDrawable thumb = new GradientDrawable();
+        thumb.setShape(GradientDrawable.OVAL);
+        thumb.setColor(Color.parseColor("#3DA9FC"));
+        thumb.setSize(dip(14), dip(14));
+        thumb.setStroke(dip(2), Color.parseColor("#D6EEFF"));
+        sb.setThumb(thumb);
+        sb.setMinimumHeight(dip(30));
+    }
+
+    private static class Triple {
+        SeekBar bar;
+        EditText num;
+    }
+
+    /** 网页版同款「滑块 + 数字框 + 单位」三件套 */
+    private Triple addTriple(LinearLayout parent, String title, int max, String unit) {
+        parent.addView(section(title));
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        Triple t = new Triple();
+        t.bar = new SeekBar(this);
+        t.bar.setMax(max);
+        styleSlider(t.bar);
+        r.addView(t.bar, new LinearLayout.LayoutParams(0, dip(34), 1f));
+        t.num = new EditText(this);
+        t.num.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        t.num.setTextSize(13);
+        t.num.setGravity(Gravity.CENTER);
+        t.num.setTextColor(Color.parseColor("#FFFFFF"));
+        t.num.setBackground(numBg());
+        t.num.setPadding(dip(4), 0, dip(4), 0);
+        r.addView(t.num, new LinearLayout.LayoutParams(dip(64), dip(30)));
+        TextView u = new TextView(this);
+        u.setText(" " + unit);
+        u.setTextColor(Color.parseColor("#8FA0B8"));
+        u.setTextSize(11.5f);
+        r.addView(u);
+        parent.addView(r);
+        return t;
     }
 
     private int dip(float v) {
@@ -991,18 +1110,18 @@ public class MainActivity extends Activity implements DebugApi.Host {
         Logger.i("pad", from + " -> " + action);
         switch (action) {
             case "seekFwd":
-                tv.seekBy(12);
+                tv.seekBy(seekChars);
                 syncMatcher();
                 return true;
             case "seekBack":
-                tv.seekBy(-12);
+                tv.seekBy(-seekChars);
                 syncMatcher();
                 return true;
             case "speedUp":
-                setCps(Math.min(7f, Math.round((tv.getCps() + 0.1f) * 10) / 10f));
+                setCps(Math.min(7f, Math.round((tv.getCps() + volStep) * 100) / 100f));
                 return true;
             case "speedDown":
-                setCps(Math.max(2f, Math.round((tv.getCps() - 0.1f) * 10) / 10f));
+                setCps(Math.max(2f, Math.round((tv.getCps() - volStep) * 100) / 100f));
                 return true;
             case "togglePlay":
                 togglePlay();
@@ -1052,6 +1171,27 @@ public class MainActivity extends Activity implements DebugApi.Host {
         }
     }
 
+    private void commitSeekChars() {
+        try {
+            int n = Integer.parseInt(etSeekChars.getText().toString().trim());
+            seekChars = Math.max(1, Math.min(120, n));
+        } catch (Exception ignored) { }
+        etSeekChars.setText(String.valueOf(seekChars));
+        sbSeekChars.setProgress(seekChars - 1);
+        sp.edit().putInt("seekChars", seekChars).apply();
+    }
+
+    private void commitVolStep() {
+        try {
+            float v = Float.parseFloat(etVolStep.getText().toString().trim());
+            volStep = Math.max(0.05f, Math.min(1f, Math.round(v / 0.05f) * 0.05f));
+            volStep = Math.round(volStep * 100) / 100f;
+        } catch (Exception ignored) { }
+        etVolStep.setText(String.format("%.2f", volStep));
+        sbVolStep.setProgress(Math.round((volStep - 0.05f) / 0.05f));
+        sp.edit().putFloat("volStep", volStep).apply();
+    }
+
     /* ==================== 配置 ==================== */
 
     private void applySettings() {
@@ -1072,12 +1212,22 @@ public class MainActivity extends Activity implements DebugApi.Host {
         }
         fontIdx = Math.max(0, Math.min(FONT_NAMES.length - 1, savedFont));
         boolean hl = sp.getBoolean("hl", true);
+        try { seekChars = sp.getInt("seekChars", 12); }
+        catch (ClassCastException e) { seekChars = 12; }
+        seekChars = Math.max(1, Math.min(120, seekChars));
+        try { volStep = sp.getFloat("volStep", 0.1f); }
+        catch (ClassCastException e) { volStep = 0.1f; }
+        volStep = Math.max(0.05f, Math.min(1f, volStep));
 
         sbSpeed.setProgress(Math.round((Math.max(2f, Math.min(7f, cps)) - 2f) / 5f * 50f));
         sbSize.setProgress(Math.round(sizeSp - 20f));
         sbLh.setProgress(Math.round((lhVal - 1.1f) * 10f));
         sbAy.setProgress(Math.round(ayVal - 10f));
         sbAx.setProgress(Math.round(axVal - 5f));
+        sbSeekChars.setProgress(seekChars - 1);
+        etSeekChars.setText(String.valueOf(seekChars));
+        sbVolStep.setProgress(Math.round((volStep - 0.05f) / 0.05f));
+        etVolStep.setText(String.format("%.2f", volStep));
         spFont.setSelection(fontIdx);
         cbHl.setChecked(hl);
 
@@ -1120,6 +1270,8 @@ public class MainActivity extends Activity implements DebugApi.Host {
         o.put("font", fontIdx);
         o.put("highlight", cbHl.isChecked());
         o.put("pad", new JSONArray(PadConfig.toJson(pad)));
+        o.put("tapChars", seekChars);       // 与网页版配置键名一致，可互通
+        o.put("volStep", volStep);
         return o;
     }
 
@@ -1188,6 +1340,19 @@ public class MainActivity extends Activity implements DebugApi.Host {
                 if (o.has("pad")) {
                     pad = PadConfig.fromJson(o.getJSONArray("pad").toString());
                     savePad();
+                }
+                if (o.has("tapChars")) {
+                    seekChars = Math.max(1, Math.min(120, o.getInt("tapChars")));
+                    sbSeekChars.setProgress(seekChars - 1);
+                    etSeekChars.setText(String.valueOf(seekChars));
+                    sp.edit().putInt("seekChars", seekChars).apply();
+                }
+                if (o.has("volStep")) {
+                    volStep = Math.max(0.05f, Math.min(1f, (float) o.getDouble("volStep")));
+                    volStep = Math.round(volStep * 100) / 100f;
+                    sbVolStep.setProgress(Math.round((volStep - 0.05f) / 0.05f));
+                    etVolStep.setText(String.format("%.2f", volStep));
+                    sp.edit().putFloat("volStep", volStep).apply();
                 }
                 if (o.has("cps")) tv.setCps((float) o.getDouble("cps"));
                 etCps.setText(String.format("%.1f", tv.getCps()));
@@ -1263,6 +1428,8 @@ public class MainActivity extends Activity implements DebugApi.Host {
         o.put("tokens", tv.getDoc().toks.size());
         o.put("activeLine", activeLineOf());
         o.put("cps", tv.getCps());
+        o.put("seekChars", seekChars);
+        o.put("volStep", volStep);
         o.put("sizeSp", sizeSp);
         o.put("lineSpacing", lhVal);
         o.put("anchorX", axVal);
@@ -1305,6 +1472,7 @@ public class MainActivity extends Activity implements DebugApi.Host {
         return new String[]{
                 "state", "auto", "online", "offline", "stop",
                 "seekFwd", "seekBack", "speedUp", "speedDown",
+                "setSeekChars", "setVolStep",
                 "togglePlay", "modeToggle", "jump10", "jump90",
                 "settings", "close", "logtest"
         };
@@ -1341,19 +1509,32 @@ public class MainActivity extends Activity implements DebugApi.Host {
                 setMode(MODE_IDLE);
                 return "待机";
             case "seekFwd":
-                tv.seekBy(a.optInt("chars", 12));
+                tv.seekBy(a.optInt("chars", seekChars));
                 syncMatcher();
-                return "快进 " + a.optInt("chars", 12);
+                return "快进 " + a.optInt("chars", seekChars);
             case "seekBack":
-                tv.seekBy(-a.optInt("chars", 12));
+                tv.seekBy(-a.optInt("chars", seekChars));
                 syncMatcher();
-                return "快退 " + a.optInt("chars", 12);
+                return "快退 " + a.optInt("chars", seekChars);
             case "speedUp":
-                setCps(tv.getCps() + 0.1f);
-                return String.format("%.1f 字/秒", tv.getCps());
+                setCps(tv.getCps() + volStep);
+                return String.format("%.2f 字/秒", tv.getCps());
             case "speedDown":
-                setCps(tv.getCps() - 0.1f);
-                return String.format("%.1f 字/秒", tv.getCps());
+                setCps(tv.getCps() - volStep);
+                return String.format("%.2f 字/秒", tv.getCps());
+            case "setSeekChars":
+                seekChars = Math.max(1, Math.min(120, a.optInt("value", seekChars)));
+                sbSeekChars.setProgress(seekChars - 1);
+                etSeekChars.setText(String.valueOf(seekChars));
+                sp.edit().putInt("seekChars", seekChars).apply();
+                return "快进 " + seekChars + " 字";
+            case "setVolStep":
+                volStep = Math.max(0.05f, Math.min(1f, (float) a.optDouble("value", volStep)));
+                volStep = Math.round(volStep * 100) / 100f;
+                sbVolStep.setProgress(Math.round((volStep - 0.05f) / 0.05f));
+                etVolStep.setText(String.format("%.2f", volStep));
+                sp.edit().putFloat("volStep", volStep).apply();
+                return "步长 " + String.format("%.2f", volStep);
             case "togglePlay":
                 togglePlay();
                 return "模式 " + mode;
