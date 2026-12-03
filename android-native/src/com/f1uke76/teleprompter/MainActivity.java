@@ -277,7 +277,7 @@ public class MainActivity extends Activity implements DebugApi.Host {
             public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
                 fontIdx = pos;
                 tv.setTypeface(Typeface.create(FONT_FACES[pos], Typeface.NORMAL));
-                save("font", pos);
+                sp.edit().putInt("font", pos).apply();
                 Logger.i("ui", "font=" + FONT_NAMES[pos]);
             }
             public void onNothingSelected(AdapterView<?> p) { }
@@ -950,7 +950,17 @@ public class MainActivity extends Activity implements DebugApi.Host {
         lhVal = sp.getFloat("lh", 1.45f);
         ayVal = sp.getFloat("ay", 42f);
         axVal = sp.getFloat("ax", 18f);
-        fontIdx = Math.max(0, Math.min(FONT_NAMES.length - 1, sp.getInt("font", 0)));
+        // 老版本把字体索引误存成了 Float，直接 getInt 会 ClassCastException 导致二次启动闪退。
+        // 这里兼容读取并迁移成 Integer。
+        int savedFont = 0;
+        try {
+            savedFont = sp.getInt("font", 0);
+        } catch (ClassCastException e) {
+            try { savedFont = Math.round(sp.getFloat("font", 0f)); } catch (Exception ignored) { }
+            sp.edit().putInt("font", savedFont).apply();
+            Logger.i("cfg", "字体索引从 Float 迁移为 Integer：" + savedFont);
+        }
+        fontIdx = Math.max(0, Math.min(FONT_NAMES.length - 1, savedFont));
         boolean hl = sp.getBoolean("hl", true);
 
         sbSpeed.setProgress(Math.round((Math.max(2f, Math.min(7f, cps)) - 2f) / 5f * 50f));
