@@ -1,22 +1,30 @@
 # 智能提词器 · Teleprompter
 
-单文件网页版提词器，双击即用、无需安装。支持 Word 讲稿、语音跟读自动滚动、逐行横滚「火车」式滑动、2.4G 翻页器接管。
+支持 Word 讲稿、语音跟读自动滚动、逐行横滚「火车」式滑动、2.4G 翻页器接管。有**网页版**（单文件，双击即用）和**原生安卓 App**（自绘界面 + 原生语音识别）。
 
-**在线版（手机可用）：https://f1uke76.github.io/teleprompter/** —— https 托管，安卓 / iPhone 可直接用麦克风跟读。
+## 下载
 
-**安卓 App（原生版，推荐）**：仓库根目录的 `提词器-android-native-v1.0.0.apk`（约 51 MB，内置离线语音模型），自签名，安装时允许"未知来源"即可。
+**v1.0.0 发布页**：<https://github.com/f1uke76/teleprompter/releases/tag/v1.0.0>
 
-**安卓 App（网页版封装）**：`提词器-android-v0.18.apk`，WebView 方案，保留作对照。
+| 下载项 | 用在哪 |
+|---|---|
+| `提词器-android-native-v1.0.0.apk` | 安卓手机 / 平板，约 51 MB，内置离线中文模型；自签名，安装时允许「未知来源」 |
+| `提词器-网页版离线包-v0.18.zip` | Windows 离线用：本地网页 + 启动器 + 本地服务 + 演示稿 + 按键工具，解压即用 |
+| `index-v0.18.html` | 本地网页版单文件，可单独取用 |
+| `index-online.html` | 手机网页版单文件，需放在 https 站点下才能用麦克风 |
 
-> 所有版本都是**独立完整的单文件**，互不覆盖，可随时回退对比。
+**手机免安装在线版**：<https://f1uke76.github.io/teleprompter/> —— https 托管，安卓 / iPhone 打开即可用麦克风跟读。
+
+> 各版本都是**独立完整的单文件 / 独立安装包**，互不覆盖，可随时回退对比。
 
 ---
 
-## 两种用法
+## 三种用法
 
 | 场景 | 用哪个 | 说明 |
 |---|---|---|
-| 手机 / 平板 / 临时借用别人的电脑 | **在线版** <https://f1uke76.github.io/teleprompter/> | 不需要任何文件，https 打开即可用麦克风；iPhone 用 Safari、安卓用 Chrome |
+| 安卓手机 / 平板，想要稳定跟读 | **原生 App**（上面的 APK） | 不依赖浏览器授权；在线 / 离线双引擎，内置离线模型，断网也能读 |
+| 手机 / 平板 / 临时借用别人的电脑 | **在线版** <https://f1uke76.github.io/teleprompter/> | 不需要安装，https 打开即可用麦克风；iPhone 用 Safari、安卓用 Chrome |
 | 自己的 Windows 电脑、现场无网 | 本地版 `index-v0.18.html` + `启动提词器(推荐-免反复授权).cmd` | 完全离线，功能与在线版一致 |
 
 > 在线版与本地版**页面代码同源**，差别只在手机适配（自定义视口、工具栏横滑、安全区、屏幕常亮、iOS/安卓分别的权限引导）。
@@ -58,10 +66,10 @@
 | `v0.16` | 翻页器**只保留单击**（删长按/双击）；速度区间改 **2~7 字/秒**；快进/快退改为**连续滑行**；上下翻页键可选「切到语音跟读 / 切到自动滚动」 |
 | `v0.17` | **在线版** `index-online.html`（= `docs/index.html`，GitHub Pages 托管）：安卓 / iPhone 网页麦克风权限适配、手机布局、屏幕常亮 |
 | `v0.18` | 翻页器**固定 5 个键**（上一页 / 下一页 / 音量 + / 音量 − / Tab），删掉用不上的「其它键」占位行；老配置按 id 迁移，Tab 绑定不会丢 |
-| `apk` | **安卓应用版（WebView）**：`android-app/`，页面同源；应用内"在线跟读"不可用（WebView 无语音识别引擎），离线跟读 / 自动滚动可用 |
-| `native` | **安卓原生版**：`android-native/`，原生绘制 + 原生识别（在线 SpeechRecognizer / 离线 Vosk 双引擎），与网页版同等的三模式互切、翻页器 5 键自定义、点击跳转、配置导入导出 |
+| `apk` | **安卓应用版（WebView，历史方案）** `提词器-android-v0.18.apk`：页面同源；应用内「在线跟读」不可用（WebView 无语音识别引擎） |
+| `native v1.0.0` | **安卓原生版（推荐）** `提词器-android-native-v1.0.0.apk`：原生绘制 + 原生识别（在线 SpeechRecognizer / 离线 Vosk 双引擎），三模式互切、翻页器 5 键自定义、点击跳转、配置导入导出；跟读匹配加容错定位 |
 
-最新版：本地 **`index-v0.18.html`** ／ 在线 **`index-online.html`**
+**当前发布**：原生 **`v1.0.0`** ／ 网页版 **`v0.18`**（本地 `index-v0.18.html`、在线 `index-online.html`）
 
 ---
 
@@ -81,7 +89,7 @@
 - 自动滚动：速度 **2.0~7.0 字/秒**（7.0 = 满量程，4 左右≈正常朗读），滑块与数字框双向联动
 - 词元化按字符对齐，**顿号、逗号也各算 1 个字**，标点密的句子不会突然变快
 - 在线跟读：点按授权一次，之后朗读中不再申请麦克风；断线指数退避重连，60 秒最多 25 次后熔断等待点击
-- 离线跟读：首次下载约 40MB 中文模型（vosk-browser），之后可断网
+- 离线跟读：网页版首次下载约 40MB 中文模型（vosk-browser），之后可断网；原生 App 的离线模型随 APK 内置，首次启动解压后即可断网使用
 
 ### 翻页器
 
@@ -187,7 +195,9 @@ adb shell am start -n com.f1uke76.teleprompter/.MainActivity --es action setCps 
 
 可用动作：`state` `auto` `online` `offline` `stop` `seekFwd` `seekBack` `speedUp` `speedDown` `setCps` `setSize` `setLine` `setAnchor` `font` `highlight` `jump` `jump10` `jump90` `togglePlay` `modeToggle` `bind` `page` `tip` `settings` `close` `logtest`。
 
-## 安卓 App（WebView 版）
+---
+
+## 安卓 App（WebView 版，历史方案）
 
 `android-app/` 是一个不依赖 Gradle/AGP 的 WebView 打包工程，直接用 build-tools 的 aapt2 / javac / d8 / zipalign / apksigner 编译：
 
@@ -214,6 +224,8 @@ android-app/
 
 其它实现细节：页面映射在虚拟域 `appassets.androidplatform.net`（localStorage 与相对路径 fetch 可用）；旋转不重建 Activity，页面自己重排；提词场景下屏幕常亮（FLAG_KEEP_SCREEN_ON）。
 
+---
+
 ## 在线版怎么更新
 
 1. 改 `index-online.html`
@@ -221,6 +233,19 @@ android-app/
 3. `git add -A && git commit -m "..." && git push`
 
 GitHub Pages 监听 `main` 分支的 `/docs` 目录，推送后 1 分钟左右自动重建。
+
+---
+
+## 怎么发版
+
+1. 网页版改完另存新版本；原生版改完用 `android-native/build-apk.ps1 -Ver x.y.z` 出包
+2. README 的「版本演进」和「下载」同步补一行，commit + push
+3. 打 tag 并推送：`git tag vX.Y.Z && git push origin vX.Y.Z`
+4. 在 GitHub 建对应 tag 的 Release，上传 APK、网页版 HTML 与离线包 zip；仓库内只保留当前版本产物
+
+**调试约定**：原生 App 只做本地编译 + 静态核对与内置调试页，不连真机截图判界面；每个功能 / 按键 / 页面 / 提示都留可调用或可读状态的调试接口，故障细节只写日志，实机验证由使用者完成。
+
+---
 
 ## 手机使用要点
 
