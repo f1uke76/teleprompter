@@ -80,31 +80,60 @@ public class Matcher {
         lastFed = s;
 
         int cNorm = normPosOf(cursor);
-        int from = Math.max(0, cNorm - 3);       // 允许往回 3 字对齐，但不允许倒退
 
         int maxLen = Math.min(s.length(), 14);
         for (int len = maxLen; len >= 3; len--) {
             // 越短越容易撞车：短串只允许紧邻前跳，长串放宽
             int maxAhead = len >= 8 ? 140 : (len >= 5 ? 45 : 14);
             int to = Math.min(nText.length(), cNorm + maxAhead);
-            // 从 from 往后扫，第一个命中就是「离当前位置最近」的那处
-            int idx = indexOf(s.substring(s.length() - len), from, to);
-            if (idx >= 0 && idx + len > cNorm) {
+            // 起点放到「只为让位置前进」的最靠后处：累积式识别结果（今天→今天天气→…）
+            // 的后缀本来就覆盖当前位置，若仍从 cNorm-3 起扫，长句一过 17 字就会永远扫不到。
+            int fromL = Math.max(0, cNorm - len + 1);
+            // 从 fromL 往后扫，第一个命中就是「离当前位置最近」的那处
+            int idx = indexOf(s.substring(s.length() - len), fromL, to);
+            if (idx >= 0) {
                 cursor = nMap[idx + len - 1] + 1;
                 return cursor - 1;
             }
         }
+        /*
+         * 模糊定位：识别里有错字/漏字时，上面按后缀精确匹配会整段失效
+         *（实测 10% 错字只跟到 62%）。这里在前进窗口内找「最像」的位置：
+         * 10 字容 2 处不同、6 字容 1 处不同，取相似度最高且最靠前的一处。
+         */
+        int[] qs = {10, 6};
+        int[] tol = {2, 1};
+        for (int t = 0; t < qs.length; t++) {
+            int qlen = qs[t];
+            if (s.length() < qlen) break;
+            String q = s.substring(s.length() - qlen);
+            int fromF = Math.max(0, cNorm - qlen + 1);
+            int toF = Math.min(nText.length() - qlen, cNorm + (qlen >= 10 ? 60 : 20));
+            int bestIdx = -1, bestHit = -1;
+            for (int i = fromF; i <= toF; i++) {
+                int hit = 0;
+                for (int k = 0; k < qlen; k++) {
+                    if (nText.charAt(i + k) == q.charAt(k)) hit++;
+                }
+                if (hit > bestHit) { bestHit = hit; bestIdx = i; }
+                if (hit == qlen) break;
+            }
+            if (bestIdx >= 0 && bestHit >= qlen - tol[t]) {
+                cursor = nMap[bestIdx + qlen - 1] + 1;
+                return cursor - 1;
+            }
+        }
+
         // 两字：只认紧邻
         int to2 = Math.min(nText.length(), cNorm + 10);
-        int i2 = indexOf(s.substring(s.length() - 2), from, to2);
-        if (i2 >= 0 && i2 + 2 > cNorm) {
+        int i2 = indexOf(s.substring(s.length() - 2), Math.max(0, cNorm - 1), to2);
+        if (i2 >= 0) {
             cursor = nMap[i2 + 1] + 1;
             return cursor - 1;
-        }
-        // 单字兜底：只认紧邻
+        }        // 单字兜底：只认紧邻
         int to1 = Math.min(nText.length(), cNorm + 6);
-        int i1 = indexOf(s.substring(s.length() - 1), from, to1);
-        if (i1 >= 0 && i1 + 1 > cNorm) {
+        int i1 = indexOf(s.substring(s.length() - 1), Math.max(0, cNorm), to1);
+        if (i1 >= 0) {
             cursor = nMap[i1] + 1;
             return cursor - 1;
         }
