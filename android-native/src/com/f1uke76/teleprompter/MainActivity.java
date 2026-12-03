@@ -311,6 +311,17 @@ public class MainActivity extends Activity implements DebugApi.Host {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        /* 部分 ROM（MIUI 等）会在恢复后把系统栏放回来，过一会儿再压一次 */
+        applyFullscreen();
+        if (root != null) {
+            root.post(this::applyFullscreen);
+            root.postDelayed(this::applyFullscreen, 600);
+        }
+    }
+
+    @Override
     public void onConfigurationChanged(Configuration nc) {
         super.onConfigurationChanged(nc);
         applyFullscreen();
@@ -765,7 +776,7 @@ public class MainActivity extends Activity implements DebugApi.Host {
 
     /** 提词区左上角参数卡：只放速度 / 快进字数 / 调速步长 / 翻页器绑定 */
     private void updateHud() {
-        if (hud == null) return;
+        if (hud == null || tv == null) return;
         StringBuilder sb = new StringBuilder();
         sb.append(String.format("速度 %.1f 字/秒    快进 %.2f 字    调速 %.2f",
                 tv.getCps(), seekChars, volStep));
