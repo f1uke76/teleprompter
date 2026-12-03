@@ -13,6 +13,8 @@
   #app{display:flex;flex-direction:column;height:100vh;overflow:hidden;}
   /* v0.21：主体 = 设置栏 + 舞台，设置栏挤压舞台（不是浮层） */
   #main{flex:1;display:flex;min-height:0;min-width:0;}
+  @media (orientation:landscape){ #main{flex-direction:row;} }
+  @media (orientation:portrait){ #main{flex-direction:column;} }
   #settingsPanel{display:none;overflow-y:auto;background:#0b0c10;padding:10px 12px 18px;}
   #settingsPanel.open{display:block;}
   @media (orientation:landscape){
@@ -33,10 +35,12 @@
 
   /* 顶部工具栏 */
   #toolbar{
-    display:flex;flex-wrap:wrap;gap:8px;align-items:center;
-    padding:8px 12px;background:var(--panel2);border-bottom:1px solid #333;
-    flex:0 0 auto;align-content:flex-start;   /* v0.14：工具栏按内容撑高，绝不被子元素挤扁 */
+    display:flex;flex-wrap:nowrap;gap:6px;align-items:center;
+    padding:7px 10px;background:var(--panel2);border-bottom:1px solid #333;
+    flex:0 0 auto;overflow-x:auto;overflow-y:hidden;   /* v0.22：始终一行，窄屏横向滑动 */
   }
+  #toolbar::-webkit-scrollbar{height:0;}
+  #toolbar .grp{flex:none;}
   #toolbar .grp{display:flex;align-items:center;gap:6px;padding:2px 8px;background:var(--panel);border-radius:8px;}
   /* v0.9：file:// 打开时的提示条（浏览器不记住麦克风授权，朗读中会再问） */
   #fileWarn{display:none;align-items:center;gap:8px;padding:6px 12px;background:#5a3a00;color:#ffd98a;
@@ -73,10 +77,16 @@
   .unit{font-size:12px;min-width:34px;text-align:left;opacity:.6;white-space:nowrap;}
   .val{font-size:12px;min-width:38px;text-align:center;opacity:.85;}
   /* 会变文字的按钮固定宽度，避免点一下整排控件乱跳 */
-  #autoBtn{min-width:74px;}
-  #micBtn{min-width:86px;}
-  #offlineBtn{min-width:86px;}
-  #setBtn{min-width:84px;}
+  #autoBtn{min-width:70px;}
+  #micBtn{min-width:96px;}
+  #offlineBtn{min-width:96px;}
+  #setBtn{min-width:78px;}
+  @media (max-width:560px){
+    #toolbar{gap:4px;padding:6px 8px;}
+    #toolbar button{padding:0 9px;font-size:12.5px;}
+    #statusChip{padding:0 8px;font-size:12px;}
+    #autoBtn{min-width:62px;} #micBtn{min-width:86px;} #offlineBtn{min-width:86px;} #setBtn{min-width:70px;}
+  }
   #setBtn.on{background:#2e9e5b;color:#fff;border-color:#2e9e5b;}
   #hlBtn{min-width:112px;}
   #anchorBtn{min-width:108px;}
@@ -232,20 +242,14 @@
 <body>
 <div id="app">
   <div id="toolbar">
-    <div class="grp">
-      <button id="openBtn" class="ghost">📂 打开</button>
-      <input type="file" id="fileInput" accept=".docx,.txt" hidden>
-      <button class="ghost" id="pasteBtn">📋 粘贴</button>
-    </div>
-
-    <div class="grp">
-      <button id="autoBtn" class="ghost">▶ 自动</button>
-      <button id="micBtn" class="ghost">🎤 在线</button>
-      <button id="offlineBtn" class="ghost">🎧 离线</button>
-      <button id="setBtn" class="ghost" title="排版 / 锚点 / 滚动 / 翻页器 / 配置">⚙ 设置</button>
-    </div>
-
-    <div class="grp" style="margin-left:auto"><span id="statusChip">待机</span></div>
+    <span id="statusChip">待机</span>
+    <button id="openBtn" class="ghost">📂 打开</button>
+    <input type="file" id="fileInput" accept=".docx,.txt" hidden>
+    <button class="ghost" id="pasteBtn">📋 粘贴</button>
+    <button id="autoBtn" class="ghost">▶ 自动</button>
+    <button id="micBtn" class="ghost">🎤 在线跟读</button>
+    <button id="offlineBtn" class="ghost">🎧 离线跟读</button>
+    <button id="setBtn" class="ghost" title="排版 / 锚点 / 滚动 / 翻页器 / 配置">⚙ 设置</button>
   </div>
 
   <!-- v0.9：仅在 file:// 打开时显示 -->
@@ -482,6 +486,7 @@ let searchFrom=0;           // 字符级模糊匹配的搜索起点（归一化�
 let scriptTokens=[];        // 词元：{s,e,t} 中文按字、英文/数字按词
 let tokCursor=0;            // 下一个预期词元下标（同步游标）
 let lastHLKey=-1;           // 上一次高亮的词元，避免重复重排
+let outLine=-1;             // v0.22：当前「出列」的行号 —— 只有它在向左滚，其余行左对齐锚点
 let spokenText='';          // 累计识别文本
 let pendingT=null;          // 待处理的识别文本（rAF 节流）
 let rafScheduled=false;
@@ -1054,6 +1059,20 @@ function anchorWordX(li,immediate){
     const w=arr.length>1?Math.abs(arr[arr.length-1]-arr[arr.length-2]):(parseFloat(getComputedStyle(script).fontSize)||48);
     cx+=w*(f-1);
   }
+  /* v0.22 排版规则：句子默认左边对齐锚点，只有正在滚的这句出列；
+     一旦滚过去换到下一句，立刻恢复左对齐（和还没滚到的句子一样）。 */
+  if(outLine>=0 && outLine!==li){
+    const pv=lines[outLine];
+    if(pv){
+      const x0=xOfFirstChar(pv);
+      if(x0!=null){
+        pv.txT=anchorXpx()-x0;
+        if(immediate){ pv.tx=pv.txT; pv.pending=false; pv.inner.style.transform='translateX('+pv.tx.toFixed(1)+'px)'; }
+        else pv.pending=true;
+      }
+    }
+  }
+  outLine=li;
   ln.txT=anchorXpx()-cx;
   ln.pending=true;
   if(immediate){ ln.tx=ln.txT; ln.pending=false; ln.inner.style.transform='translateX('+ln.tx.toFixed(1)+'px)'; }
@@ -1065,6 +1084,7 @@ function xOfFirstChar(ln){
 /* 排版/换锚点后：所有行都先对齐到横向锚点（未读的句子也从锚点开始，而不是贴着左边） */
 function layoutLinesX(){
   const ax=anchorXpx();
+  outLine=-1;                       // 整体重排后所有行都回到左对齐
   for(let i=0;i<lines.length;i++){
     const ln=lines[i];
     const x0=xOfFirstChar(ln);

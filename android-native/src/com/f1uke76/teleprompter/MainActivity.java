@@ -209,6 +209,10 @@ public class MainActivity extends Activity implements DebugApi.Host {
                 sp.edit().putFloat("size", v).apply();
                 Logger.i("touch", "捏合字号=" + String.format("%.1f", v));
             }
+            @Override public void onAnchorDragStart() {
+                tip("拖动调整锚点");
+                Logger.i("touch", "长按进入锚点拖动");
+            }
             @Override public void onAnchorChanged(float x, float y) {
                 axVal = x * 100f;
                 ayVal = y * 100f;

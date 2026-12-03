@@ -26,7 +26,8 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
         void onTick(float frac, int line, int lineCount);   // 进度
         void onAutoEnd();
         void onTextSizeChanged(float sizeSp);               // 双指捏合改字号
-        void onAnchorChanged(float xRatio, float yRatio);   // 长按高亮后拖锚点
+        void onAnchorChanged(float xRatio, float yRatio);   // 拖锚点
+        void onAnchorDragStart();                           // 长按进入拖锚点（震动+准星）
     }
 
     private ScriptParser.Doc doc = new ScriptParser.Doc();
@@ -47,6 +48,10 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
 
     private float textSizePx;
     private float lineSpacing = 1.45f;
+    private int lastActiveLine = -1;      // 上一帧的出列行，换行时恢复左对齐
+    private int dragAxis;                 // 0 未定 1 横向（句内进度）2 纵向（按句滑动）
+    private float dragStartScroll, dragAccumY;
+    private boolean dragPausedAuto, dragWasAuto;
     private float anchorXRatio = 0.18f;
     private float anchorYRatio = 0.42f;
     private boolean highlightOn = true;
@@ -101,6 +106,7 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
     public void setDoc(ScriptParser.Doc d) {
         doc = d == null ? new ScriptParser.Doc() : d;
         posChar = 0; desiredChar = 0; scrollPos = 0; activeLine = 0; activeTok = -1;
+        lastActiveLine = -1;
         seek = null; autoScroll = false; voiceOn = false;
         relayout();              // 内部已重算当前行锚点与词元
         invalidate();
@@ -305,6 +311,16 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
         int c = (int) Math.floor(posChar);
         int li = ScriptParser.lineOfChar(doc, c);
         activeLine = clampInt(li, 0, doc.lines.size() - 1);
+        /*
+         * 排版规则（与网页版 v0.22 一致）：句子默认左边对齐锚点，
+         * 只有「正在滚动」的这一句出列向左走；一旦滚过换到下一句，立刻恢复左对齐，
+         * 和还没滚到的句子长得一样。之前只设当前行、从不复位，读过的句子会一直歪着。
+         */
+        if (lastActiveLine >= 0 && lastActiveLine != activeLine
+                && lastActiveLine < doc.lines.size()) {
+            doc.lines.get(lastActiveLine).tx = anchorXpx();
+        }
+        lastActiveLine = activeLine;
         ScriptParser.Line ln = doc.lines.get(activeLine);
         /*
          * 锚点固定（对齐网页版 anchorWordX）：把「当前浮点字符位置」的 x 平移到锚点。
@@ -314,6 +330,15 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
         float inLine = posChar - ln.s;
         ln.tx = anchorXpx() - xAt(ln, inLine);
         int ti = ScriptParser.tokenAtOrBefore(doc, c);
+        /* 光标正好落在词边界（吸附到句首就是这样）：取本行的下一个词，
+           否则会取到上一行最后一个词，导致高亮整行不显示 */
+        if (ti >= 0 && ti + 1 < doc.toks.size()) {
+            ScriptParser.Token nx = doc.toks.get(ti + 1);
+            if (nx.line == activeLine) {
+                ScriptParser.Token cur = doc.toks.get(ti);
+                if (cur.e <= c) ti++;
+            }
+        }
         activeTok = ti;
     }
 
@@ -466,39 +491,51 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
                 @Override
                 public void onLongPress(MotionEvent e) {
                     if (scaling) return;
-                    /*
-                     * 只有长按「高亮词」才进入锚点拖动。
-                     * 之前是长按当前行任意位置就进，手指按住稍久再拖动会被当成改锚点，
-                     * 锚点被拖到屏幕中段 —— 用户看到的就是「锚点没固定」。
-                     */
+                    /* 长按当前行任意位置即可进入「拖锚点」：震动 + 十字准星给出反馈。
+                       直接拖动不会先触发长按（有位移就取消），所以不会误改锚点。 */
                     int c = charAtPoint(e.getX(), e.getY());
                     if (c < 0 || ScriptParser.lineOfChar(doc, c) != activeLine) return;
-                    if (activeTok >= 0 && activeTok < doc.toks.size()) {
-                        ScriptParser.Token t = doc.toks.get(activeTok);
-                        if (c < t.s - 1 || c > t.e) return;      // 左右各留 1 字容差
-                    }
                     anchorDrag = true;
                     buzz();
                     invalidate();
+                    if (listener != null) listener.onAnchorDragStart();
                 }
 
                 @Override
                 public boolean onScroll(MotionEvent e1, MotionEvent e2,
                                         float distanceX, float distanceY) {
                     if (scaling) return true;
-                    if (anchorDrag) dragAnchor(distanceX, distanceY);
-                    else dragProgress(distanceX, distanceY);
+                    if (anchorDrag) { dragAnchor(distanceX, distanceY); return true; }
+                    /* 第一次移动时判定主轴：横 → 句内进度；纵 → 按句滑动 */
+                    if (dragAxis == 0) {
+                        float ax = Math.abs(distanceX), ay = Math.abs(distanceY);
+                        if (ax > ay * 1.2f) dragAxis = 1;
+                        else if (ay > ax * 1.2f) dragAxis = 2;
+                        else return true;
+                        dragStartScroll = scrollPos;
+                        dragAccumY = 0;
+                        if (dragAxis == 2 && !dragPausedAuto) {
+                            dragWasAuto = autoScroll;
+                            autoScroll = false;      // 手动滑动期间暂停自动滚动，松手再续
+                            dragPausedAuto = true;
+                        }
+                    }
+                    if (dragAxis == 1) dragProgress(distanceX, distanceY);
+                    else slideLines(distanceY);
                     return true;
                 }
             };
 
     @Override
     public boolean onTouchEvent(MotionEvent e) {
+        int act = e.getActionMasked();
+        if (act == MotionEvent.ACTION_DOWN) dragAxis = 0;
         scaleDetector.onTouchEvent(e);
         gestureDetector.onTouchEvent(e);
-        int act = e.getActionMasked();
         if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
             if (anchorDrag) { anchorDrag = false; invalidate(); }
+            if (dragAxis == 2) snapToLine();
+            dragAxis = 0;
         }
         return true;
     }
@@ -515,7 +552,47 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
         try { vibrator.vibrate(35); } catch (Throwable ignored) { }
     }
 
-    /** 左右拖 = 行内进度；上下拖 = 切行。直接跟手，不叠滑行动画 */
+    /**
+     * 上下拖动：文字跟手上下走（像歌词一样整屏滑动），松手吸附到整句句首。
+     * 之后自动滚动就从这一句开头继续 —— 「滑到哪句就从哪句开始」。
+     */
+    private void slideLines(float dy) {
+        if (doc.lines.isEmpty()) return;
+        dragAccumY += dy;
+        float lineH = lineHeight();
+        float max = Math.max(0, (doc.lines.size() - 1) * lineH);
+        scrollPos = clamp(dragStartScroll + dragAccumY, 0, max);
+        int li = clampInt(Math.round(scrollPos / lineH), 0, doc.lines.size() - 1);
+        if (listener != null) {
+            float frac = doc.text.isEmpty() ? 0
+                    : doc.lines.get(li).s / Math.max(1f, doc.text.length() - 1);
+            listener.onTick(frac, li, doc.lines.size());
+        }
+        invalidate();
+    }
+
+    /** 松手：吸附到最近一句的句首，并从这里继续 */
+    private void snapToLine() {
+        if (doc.lines.isEmpty()) return;
+        float lineH = lineHeight();
+        int li = clampInt(Math.round(scrollPos / lineH), 0, doc.lines.size() - 1);
+        ScriptParser.Line ln = doc.lines.get(li);
+        posChar = ln.s;
+        desiredChar = posChar;
+        seek = null;
+        updateActive();
+        scrollPos = li * lineH;
+        invalidate();
+        report(true);
+        if (dragPausedAuto) {
+            autoScroll = dragWasAuto;
+            dragPausedAuto = false;
+            if (autoScroll) ensureLoop();
+        }
+        Logger.i("touch", "吸附到第 " + (li + 1) + " 句首，继续=" + autoScroll);
+    }
+
+    /** 左右拖 = 行内进度；上下拖 = 按句滑动后吸附。直接跟手，不叠滑行动画 */
     private void dragProgress(float dx, float dy) {
         int n = doc.text.length();
         if (n == 0 || activeLine < 0 || activeLine >= doc.lines.size()) return;
