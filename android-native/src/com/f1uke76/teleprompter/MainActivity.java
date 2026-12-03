@@ -106,6 +106,8 @@ public class MainActivity extends Activity implements DebugApi.Host {
     private String mode = MODE_IDLE;
     private String page = "main";
     private String lastAsr = "";
+    private long lastAnchorLog;
+    private final android.os.Handler uiHandler = new android.os.Handler(android.os.Looper.getMainLooper());
 
     private float sizeSp = 32f, lhVal = 1.45f, ayVal = 42f, axVal = 18f;
     private int fontIdx = 0;
@@ -184,6 +186,12 @@ public class MainActivity extends Activity implements DebugApi.Host {
         tv.setListener(new TeleprompterView.Listener() {
             @Override public void onTick(float frac, int line, int lineCount) {
                 paintStatus(frac, line, lineCount);
+                /* 调试规范：锚点是核心功能，滚动的每个阶段都留可读状态（约每 0.5 秒一条） */
+                long now = System.currentTimeMillis();
+                if (now - lastAnchorLog > 500) {
+                    lastAnchorLog = now;
+                    Logger.d("anchor", tv.debugAnchor());
+                }
             }
             @Override public void onAutoEnd() {
                 mode = MODE_IDLE;
@@ -1480,8 +1488,9 @@ public class MainActivity extends Activity implements DebugApi.Host {
     @Override
     public String[] actionList() {
         return new String[]{
-                "state", "auto", "online", "offline", "stop",
+                "state", "probe", "auto", "online", "offline", "stop",
                 "seekFwd", "seekBack", "speedUp", "speedDown",
+                "setCps", "setSize", "setLine", "setAnchor", "font", "highlight",
                 "setSeekChars", "setVolStep",
                 "togglePlay", "modeToggle", "jump10", "jump90",
                 "settings", "close", "logtest"
@@ -1505,7 +1514,28 @@ public class MainActivity extends Activity implements DebugApi.Host {
         switch (action) {
             case "state":
                 return "pos=" + Math.round(tv.posChar()) + "/" + tv.charCount()
-                        + " mode=" + mode + " cps=" + tv.getCps();
+                        + " mode=" + mode + " cps=" + tv.getCps() + " | " + tv.debugAnchor();
+            /*
+             * 锚点行为采样：一次调用内自己跑自动滚动并连续记录读数。
+             * 外部逐次发 state 会被系统的 pause/resume 打断滚动，测不出漂移。
+             */
+            case "probe": {
+                final int n = Math.max(3, Math.min(40, a.optInt("times", 10)));
+                final int gap = Math.max(100, Math.min(2000, a.optInt("gap", 400)));
+                if (!MODE_AUTO.equals(mode)) setMode(MODE_AUTO);
+                Logger.i("probe", "start n=" + n + " gap=" + gap + " " + tv.debugAnchor());
+                for (int i = 0; i < n; i++) {
+                    final int k = i;
+                    uiHandler.postDelayed(() -> {
+                        Logger.i("probe", k + "/" + n + " " + tv.debugAnchor());
+                        if (k == n - 1) {
+                            setMode(MODE_IDLE);
+                            Logger.i("probe", "done");
+                        }
+                    }, (long) i * gap);
+                }
+                return "probe " + n + " 次 · 间隔 " + gap + "ms";
+            }
             case "auto":
                 setMode(MODE_AUTO);
                 return "自动滚动";

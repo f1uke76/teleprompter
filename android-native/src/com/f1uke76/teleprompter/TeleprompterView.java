@@ -381,13 +381,21 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
             float x = ln.tx;
 
             boolean isActive = (i == activeLine);
-            // 当前词高亮（同网页版：底色块 + 亮字）
+            /*
+             * 当前词高亮（对齐网页版 anchorWordX 的视觉）：
+             * 高亮块**左边缘直接钉在锚点**（网页版 tk.style.left = anchorXpx()），
+             * 宽度取当前词宽，只有文字在块下面从右往左滑过。
+             * 之前用 tx + 词首 x 算块位置，块会随当前字符在词内前进而左移、跨词时又跳回，
+             * 看起来就是「锚点没固定」——核心功能不对。
+             */
             if (highlightOn && isActive && activeTok >= 0 && activeTok < doc.toks.size()) {
                 ScriptParser.Token t = doc.toks.get(activeTok);
                 if (t.line == i) {
-                    int a = t.s - ln.s, b = t.e - ln.s;
-                    if (a >= 0 && b <= ln.e - ln.s && ln.cx != null) {
-                        float x1 = x + ln.cx[a], x2 = x + ln.cx[b];
+                    int a = t.s - ln.s, b = t.e - ln.s, len = ln.e - ln.s;
+                    if (a >= 0 && b <= len && ln.cx != null) {
+                        float wordW = Math.max(ln.cx[b] - ln.cx[a], textSizePx * 1.6f);
+                        float x1 = anchorXpx();
+                        float x2 = x1 + wordW;
                         float pad = textSizePx * 0.08f;
                         rTmp.set(x1 - pad, cy - lineH * 0.5f + 2, x2 + pad, cy + lineH * 0.5f - 2);
                         canvas.drawRoundRect(rTmp, textSizePx * 0.16f, textSizePx * 0.16f, pHl);
@@ -460,7 +468,18 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
 
                 @Override
                 public void onLongPress(MotionEvent e) {
-                    if (scaling || !isOnActiveLine(e.getX(), e.getY())) return;
+                    if (scaling) return;
+                    /*
+                     * 只有长按「高亮词」才进入锚点拖动。
+                     * 之前是长按当前行任意位置就进，手指按住稍久再拖动会被当成改锚点，
+                     * 锚点被拖到屏幕中段 —— 用户看到的就是「锚点没固定」。
+                     */
+                    int c = charAtPoint(e.getX(), e.getY());
+                    if (c < 0 || ScriptParser.lineOfChar(doc, c) != activeLine) return;
+                    if (activeTok >= 0 && activeTok < doc.toks.size()) {
+                        ScriptParser.Token t = doc.toks.get(activeTok);
+                        if (c < t.s - 1 || c > t.e) return;      // 左右各留 1 字容差
+                    }
                     anchorDrag = true;
                     buzz();
                     invalidate();
@@ -561,6 +580,27 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
         if (!force && Math.abs(frac - lastReported) < 0.002f) return;
         lastReported = frac;
         if (listener != null) listener.onTick(frac, activeLine, doc.lines.size());
+    }
+
+    /** 锚点调试读数：锚点比例/像素、当前行偏移、高亮块左边缘（应恒等于锚点） */
+    public String debugAnchor() {
+        ScriptParser.Line ln = (activeLine >= 0 && activeLine < doc.lines.size())
+                ? doc.lines.get(activeLine) : null;
+        float hlX = -1, hlW = -1;
+        if (ln != null && ln.cx != null && activeTok >= 0 && activeTok < doc.toks.size()) {
+            ScriptParser.Token t = doc.toks.get(activeTok);
+            if (t.line == activeLine) {
+                int a = Math.max(0, Math.min(ln.cx.length - 1, t.s - ln.s));
+                int b = Math.max(0, Math.min(ln.cx.length - 1, t.e - ln.s));
+                hlX = anchorXpx();
+                hlW = Math.max(ln.cx[b] - ln.cx[a], textSizePx * 1.6f);
+            }
+        }
+        return String.format(java.util.Locale.US,
+                "anchorX=%.0f%%(%.0fpx) viewW=%d pos=%.1f line=%d inLine=%.1f tx=%.1f hlX=%.1f hlW=%.1f drift=%.1f",
+                anchorXRatio * 100f, anchorXpx(), getWidth(), posChar, activeLine,
+                ln == null ? -1f : (posChar - ln.s), ln == null ? 0f : ln.tx, hlX, hlW,
+                hlX < 0 ? 0f : (hlX - anchorXpx()));
     }
 
     private static float clamp(float v, float a, float b) { return v < a ? a : (v > b ? b : v); }

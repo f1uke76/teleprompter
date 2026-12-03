@@ -53,8 +53,17 @@ public final class DebugApi {
                 Logger.w("debug", "args 不是 JSON：" + raw);
             }
         }
+        if (args == null) args = new JSONObject();
+        /* 也支持直接传数值 extra：adb 里 JSON 引号常被 shell 吞掉，
+           --ef x 55 --ei times 10 这种写法更可靠 */
         try {
-            String r = host.call(action.trim(), args == null ? new JSONObject() : args);
+            for (String k : new String[]{"x", "y", "value", "times", "gap", "chars"}) {
+                if (it.hasExtra(k)) args.put(k, (double) it.getFloatExtra(k, it.getIntExtra(k, 0)));
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            String r = host.call(action.trim(), args);
             Logger.i("debug", "intent " + action + " -> " + r);
             return r;
         } catch (Exception e) {

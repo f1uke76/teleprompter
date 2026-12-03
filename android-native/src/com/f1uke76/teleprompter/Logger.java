@@ -60,6 +60,12 @@ public final class Logger {
         String line = TS.format(new Date()) + " " + lv + "/" + tag + " " + msg;
         MEM.addLast(line);
         while (MEM.size() > MEM_MAX) MEM.removeFirst();
+        /* 同时输出到 logcat（adb 可直接抓，release 包也能取到，不受 run-as 限制） */
+        try {
+            int p = "VDIWE".indexOf(lv);
+            android.util.Log.println(p < 0 ? android.util.Log.DEBUG : p, "TP/" + tag, msg);
+        } catch (Throwable ignored) {
+        }
         if (!toFile || logFile == null) return;
         FileWriter w = null;
         try {

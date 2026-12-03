@@ -2,14 +2,8 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-<meta name="theme-color" content="#16181d">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="提词器">
-<meta name="format-detection" content="telephone=no">
-<title>智能提词器 · 在线版 Teleprompter</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>智能提词器 v0.18 · Teleprompter</title>
 <style>
   :root{
     --bg:#000; --fg:#fff; --accent:#3da9fc; --panel:#16181d; --panel2:#22262e; --line:rgba(61,169,252,.35);
@@ -17,7 +11,6 @@
   *{box-sizing:border-box;}
   html,body{margin:0;height:100%;font-family:"微软雅黑","Microsoft YaHei",sans-serif;background:var(--panel);color:var(--fg);}
   #app{display:flex;flex-direction:column;height:100vh;overflow:hidden;}
-  @supports (height:100dvh){ #app{height:100dvh;} }   /* 手机：跟随可见视口，地址栏收起/展开都不裁切 */
 
   /* 顶部工具栏 */
   #toolbar{
@@ -78,7 +71,7 @@
 
   /* 舞台 */
   #stage{position:relative;flex:1;background:var(--bg);overflow:hidden;}
-  #scriptWrap{position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;scroll-behavior:auto;}
+  #scriptWrap{position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;scroll-behavior:auto;z-index:1;}
   #script{
     white-space:nowrap;line-height:1.55;
     padding:35vh 0 65vh 0;color:var(--fg);font-size:48px;
@@ -95,8 +88,14 @@
   .ln .seg+.seg{margin-left:.26em;}
   #script.focus .ln{opacity:.45;}
   #script.focus .ln.on{opacity:1;}
-  #script .hlw{background:rgba(255,196,0,.62);border-radius:6px;box-shadow:0 0 14px rgba(255,196,0,.4);}
-  #script .hlw-next{background:rgba(255,214,0,.16);border-radius:6px;}
+  /* v0.20：高亮底色改为「固定框」（#hlBox），钉在横向锚点上，文字从框下滑过；
+     行内 span 只保留，不再画底色 */
+  #script .hlw{background:none;box-shadow:none;}
+  #script .hlw-next{background:none;}
+  #hlBox{position:absolute;left:30%;top:0;width:120px;height:60px;pointer-events:none;
+    background:rgba(255,196,0,.62);border-radius:6px;box-shadow:0 0 14px rgba(255,196,0,.4);z-index:0;}
+  #hlBox.hide{display:none;}
+  body.hl-off #hlBox{display:none;}
   /* v0.4：高亮开关（只去掉底色，span 仍保留，横滚靠它测位置） */
   body.hl-off #script .hlw{background:none;box-shadow:none;}
   body.hl-off #script .hlw-next{background:none;}
@@ -181,7 +180,7 @@
   #toast{position:absolute;left:50%;top:16px;transform:translateX(-50%);z-index:35;
     background:rgba(18,20,26,.92);border:1px solid #3a3f4b;color:#eee;padding:9px 18px;border-radius:14px;
     font-size:13px;line-height:1.55;opacity:0;transition:opacity .3s;pointer-events:none;white-space:normal;
-    max-width:min(90vw,760px);text-align:center;width:max-content;}
+    max-width:min(90vw,760px);text-align:center;}
   #toast.show{opacity:1;}
 
   /* ===== v0.1 阅读锚点 ===== */
@@ -206,53 +205,6 @@
   #anchorPanel .row.chk label{width:auto;font-size:12px;color:#cfd6e4;}
   #anchorPanel .tip{font-size:11px;color:#7f8798;line-height:1.5;margin-top:6px;}
   #anchorPanel .tip kbd{background:#2a2f3a;border-radius:4px;padding:0 4px;font-family:inherit;font-size:10px;color:#cfd6e4;}
-
-  /* ================= v0.17 在线版：手机（Android / iPhone）适配 ================= */
-  html,body{overscroll-behavior:none;-webkit-tap-highlight-color:transparent;}
-  body{touch-action:manipulation;}
-  /* 刘海屏安全区：留白算进 100dvh 里面（box-sizing:border-box），否则整页会多出一截可滚动区域 */
-  #app{padding-top:env(safe-area-inset-top);}
-  #status{padding-bottom:calc(5px + env(safe-area-inset-bottom));}
-  #scriptWrap{-webkit-overflow-scrolling:touch;}
-  /* 手指点正文跳转：禁止长按选中，避免和"按住滚动"打架 */
-  #script{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;}
-
-  /* 窄屏 / 触屏：工具栏压成一行可横滑，按钮加大到手指好按 */
-  @media (max-width:960px) and (pointer:coarse), (max-width:780px){
-    #toolbar{flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;gap:6px;padding:6px 8px;
-      -webkit-overflow-scrolling:touch;scrollbar-width:none;}
-    #toolbar::-webkit-scrollbar{display:none;}
-    #toolbar .grp{flex:0 0 auto;padding:2px 6px;gap:5px;}
-    #toolbar label{display:none;}
-    #toolbar input[type=range]{width:72px;}
-    button,select,.num{height:34px;min-height:34px;font-size:13px;border-radius:8px;padding:0 10px;}
-    #autoBtn{min-width:62px;}
-    #micBtn{min-width:100px;}
-    #offlineBtn{min-width:96px;}
-    #anchorBtn{min-width:84px;}
-    #hlBtn{min-width:80px;}
-    #expCfgBtn,#impCfgBtn{min-width:82px;}
-    #fsBtn,#resetBtn{min-width:60px;}
-    #script{font-size:34px;padding:38vh 0 62vh 0;}
-    .ln-in{padding:0 .12em;}
-    #padPanel,#anchorPanel{left:8px;right:8px;width:auto;top:64px;max-height:calc(100dvh - 120px);overflow:auto;}
-    #helpModal .box{width:94vw;max-height:82dvh;padding:16px;}
-    #toast{max-width:92vw;white-space:normal;text-align:center;font-size:13px;}
-    #status{font-size:11.5px;gap:10px;flex-wrap:wrap;}
-    #fileWarn{font-size:12px;line-height:1.35;flex-wrap:wrap;}
-    #fileWarn a,#fileWarn button{flex:none;}
-  }
-  /* 横屏手机：工具栏更矮，正文留白小一点 */
-  @media (max-height:520px) and (orientation:landscape){
-    #toolbar{padding:4px 8px;}
-    button,select,.num{height:30px;min-height:30px;}
-    #script{padding:30vh 0 60vh 0;}
-  }
-  /* 只在手机显示的小提示条 */
-  #mobTip{display:none;align-items:center;gap:8px;padding:6px 10px;background:#12303f;color:#bfe6ff;
-    border-bottom:1px solid #1d4b60;font-size:12px;line-height:1.35;flex:0 0 auto;}
-  body.mobile #mobTip.show{display:flex;}
-  #mobTip button{background:none;border:none;color:#bfe6ff;font-size:14px;height:22px;min-height:22px;padding:0 2px;}
 </style>
 </head>
 <body>
@@ -333,7 +285,6 @@
   </div>
 
   <!-- v0.9：仅在 file:// 打开时显示 -->
-  <div id="mobTip"><span></span><button id="mobTipClose" title="关闭">×</button></div>
   <div id="fileWarn">
     <span>⚠ <b>当前是「双击文件」打开：浏览器不会记住麦克风授权</b>，识别每次断线重连都可能再问一次。</span>
     <span class="sp"></span>
@@ -347,6 +298,7 @@
     </div>
     <div id="readLine"></div>
     <div id="anchorTick"></div>
+    <div id="hlBox" class="hide"></div>
     <div class="drop" id="drop">松开以加载文档</div>
     <div id="toast"></div>
 
@@ -461,12 +413,6 @@
   <div class="box">
     <h3>使用说明</h3>
     <p class="hint">
-      <b>这是「在线版」（v0.17 手机适配）：</b>由 GitHub Pages 以 <b>https</b> 托管，所以手机上也能用麦克风。桌面/离线场景请用仓库里的 <code>index-v0.16.html</code> 或本地启动器，功能完全相同、只是不需要联网加载页面。<br><br>
-      <b>手机上怎么用（重要）：</b>
-      <br>· <b>iPhone</b>：用 <b>Safari</b> 打开，点「🎤 在线跟读」→ 弹窗选「允许」。识别是<b>一句一句续</b>的（Safari 不支持长连续），程序会自动接着跑；<b>别锁屏</b>，锁屏会断麦（程序已自动申请屏幕常亮）。
-      <br>· <b>安卓</b>：用 <b>Chrome</b> 打开（华为/小米自带浏览器多不支持语音识别），点「🎤 在线跟读」允许麦克风即可长时间识别。
-      <br>· 手机浏览器<b>只在 https 页面</b>给麦克风；用 http 或本地文件打开会直接被拦，页面顶部会提示。
-      <br>· 想全屏无地址栏：Safari 点分享 →「添加到主屏幕」，安卓 Chrome 菜单 →「添加到主屏幕」，从图标打开即可。<br><br>
       <b>载入讲稿：</b>「打开文档」支持 .docx 与 .txt；也可「粘贴文本」或直接把文件拖入窗口。<br><br>
       <b>默认演示稿（v0.14）：</b>启动时会自动载入同目录下的 <b>古诗词三首说课稿.docx</b> 作为演示稿；取不到磁盘文件时退回内置副本，不用手动打开。想换成自己的稿子，直接「打开文档」或拖进来即可。<br><br>
       <b>翻页器（v0.18）：</b>点顶部「🎮 翻页器」开启后，<b>绑定过的按键只由提词器处理</b>，不再触发浏览器滚动/翻页；点旁边的「⚙」可以改绑定、单独停用某个键。<b>只保留单击</b>（长按与双击已移除），按下即生效。面板固定 <b>5 个按键</b>：上一页、下一页、音量 +、音量 −、Tab。默认：<b>上一页 = 快进</b>（字数可调，默认 12 字）、<b>下一页 = 快退</b>、<b>音量 +/- = 滚动速度加减</b>、<b>Tab = 开始/暂停</b>。<b>快进/快退是连续滑过去的</b>，不会一格一格跳：程序按字符位置做一段约 0.3~0.9 秒的缓入缓出滑动，和朗读时的滑动完全同一条路径。<br>
@@ -484,15 +430,13 @@
       <b>词语高亮开关：</b>顶部「🖍 词语高亮」，可随时开关朗读时的词语高亮（关掉后只保留“当前行更亮”的聚焦效果）。<br><br>
       <b>短句拼接：</b>太短的句子会自动与下一句拼成一行（最多 3 句、且不超过一行宽），避免出现只有几个字的碎行；段落之间不拼接。可在「⚓ 锚点位置」面板里用「短句与下一句拼接同行」开关切换。<br><br>
       <b>语速预测与预滚动：</b>连续朗读几秒后，程序会用<b>实测的推进速度</b>估算你的语速（面板里显示“字/秒”），并<b>按预测位置提前滚动</b>，所以文字是连续滑行而不是一格一格跳；识别结果一更新就立刻按实际语速校正回来。停顿超过 1 秒会自动停止预滚，不会越滚越远。「预滚」滑块控制提前量（0~1.5 秒）。<br><br>
-      <b>麦克风说明：</b>在线识别需要允许麦克风并保持联网。<b>桌面</b>用 Chrome / Edge；<b>iPhone 只能 Safari</b>；<b>安卓优先 Chrome</b>。被拒绝后要重新允许：桌面点地址栏左侧的锁图标，iPhone 点「ᴀA」→ 网站设置 → 麦克风，安卓点锁图标 → 权限 → 麦克风。<br><br>
-      <b>iPhone 的两个硬限制（不是程序问题）：</b>①Safari 的语音识别必须<b>由点击启动</b>，所以断线后若提示「继续跟读」，点一下就好；②Safari 不支持真正的连续识别，程序靠"每句结束自动续上"来模拟，句子之间约有零点几秒空档，属正常。<br><br>
+      <b>麦克风说明：</b>在线识别需允许麦克风权限并保持联网。若在应用内预览窗口中使用，浏览器可能拦截麦克风，请用 Chrome/Edge <b>直接打开 index-v0.18.html</b>；Chrome 的语音服务在部分网络下不可用，可改用 Edge。<br><br>
       <b>⚠ 朗读中还会再问一次？用「本地服务」方式打开（推荐，能彻底消除）：</b>双击 HTML 时地址是 <code>file://</code>，Chrome 把它当成“一个文件”，<b>不会保存麦克风授权</b>；而语音识别会话会被浏览器周期性结束、需要重启，每次重启都可能再问一次。解决办法：双击同目录下的 <b>「启动提词器(推荐-免反复授权).cmd」</b>，它会用系统自带的脚本引擎在 <code>127.0.0.1:8765</code> 起一个本地小服务并自动打开浏览器。<b>第一次点「允许」后浏览器会记住</b>，之后整场朗读都不会再问。那个黑窗口不要关，关掉即停止服务（不影响已打开的页面）。<br><br>
       <b>还可以这样临时缓解：</b>在「⚓ 锚点位置」面板里取消勾选 <b>「断线自动重连识别」</b>——识别断线后不再自动重启，而是停下来等您点「继续跟读」，这样就不会在读的过程中冒出权限窗口。<br><br>
       <b>为什么以前朗读中会反复弹麦克风：</b>旧版在「每次识别断线重启」「设备被占用」「看门狗探活」三处都会主动向浏览器<b>重新申请一次麦克风</b>；而浏览器把 <code>file://</code> 页面视为不持久化的来源，每申请一次就可能弹一次窗。<b>v0.7 起：整场只在点「在线跟读」时申请一次</b>，之后只重启识别、绝不再碰设备；重启有指数退避和「60 秒最多 25 次」的硬上限，超限会停下并提示点一次「继续跟读」恢复。<br><br>
       <b>麦克风中途失效：</b>朗读过程中如果麦克风被别的程序占用、USB 设备被拔掉、或系统回收了授权，程序会自动重连并继续识别，不需要你手动停止再点一次。工具栏的状态灯会显示「麦克风被占用，稍后重试…」，恢复后回到「识别中…」。<br><br>
       <b>快捷键：</b>空格=自动滚动开关 · ↑/↓=手动滚动 · F=全屏 · R=复位 · Alt+↑↓←→=微调锚点。<br><br>
-      <b>分享：</b>在线版直接把网址发给别人即可（<b>https://f1uke76.github.io/teleprompter/</b>），手机、平板、电脑都能开，不用安装。想要完全离线，就用仓库里的 <code>index-v0.16.html</code> + 本地启动器。<br><br>
-      <b>本页与本地版的区别：</b>页面代码同源，只多了三项：手机端布局（工具栏横滑、按钮加大、安全区留白）、手机权限引导（iOS/安卓分别给提示）、屏幕常亮（防息屏断麦）。
+      <b>分享：</b>本程序是单个 index-v0.18.html 文件，直接发给别人，用 Chrome / Edge 双击打开即可使用，无需安装。如需打包成 .exe，可后续用 Electron 封装（告诉我即可帮你加）。
     </p>
     <div class="row"><button class="ghost" id="micDiagBtn">🩺 麦克风诊断</button><button id="helpClose">知道了</button></div>
   </div>
@@ -529,59 +473,6 @@ let lastAutoTok=-1;
 let readPos=-1;             // v0.11 当前阅读位置（词元）：自动/跟读共用，切换模式时不清零
 let following=false;        // 语音跟读中
 let speed=3;                // 自动滚动速度（字/秒，v0.16：2.0~7.0，7 = 满量程）
-
-/* ================= v0.17 在线版：运行环境判定 =================
-   手机浏览器对麦克风的要求和桌面完全不同：
-   · 必须是安全上下文（https / localhost），http 与 file:// 直接不给用；
-   · iPhone 只有 Safari 支持 webkitSpeechRecognition，Chrome for iOS 用的是同一个内核但
-     语音识别被限制，实际基本不可用；
-   · iPhone 的识别必须由「用户点击」这一步启动，且每次重启都要在点击的调用链里；
-   · 手机息屏会掐掉麦克风，所以要申请 Wake Lock。 */
-const UA_STR=navigator.userAgent||'';
-const IS_IOS=/iPad|iPhone|iPod/.test(UA_STR) || (navigator.platform==='MacIntel' && (navigator.maxTouchPoints||0)>1);
-const IS_ANDROID=/Android/i.test(UA_STR);
-const IS_MOBILE=IS_IOS||IS_ANDROID;
-const IS_HTTPS=(location.protocol==='https:')||location.hostname==='localhost'||location.hostname==='127.0.0.1';
-const HAS_SR=!!(window.SpeechRecognition||window.webkitSpeechRecognition);
-if(IS_MOBILE) document.body.classList.add('mobile');
-
-/* —— 屏幕常亮：手机息屏会立刻断掉语音识别，朗读期间必须锁住 —— */
-let wakeLock=null, wakeAsked=false;
-async function keepAwake(){
-  if(!('wakeLock' in navigator)) return;
-  if(wakeLock) return;
-  try{
-    wakeLock=await navigator.wakeLock.request('screen');
-    wakeLock.addEventListener('release',()=>{ wakeLock=null; });
-  }catch(_){ /* 电量低或非用户操作时会拒绝，忽略即可 */ }
-}
-function dropAwake(){
-  if(wakeLock){ try{ wakeLock.release(); }catch(_){} wakeLock=null; }
-}
-function syncWake(){
-  if(recRunning||voskRunning||autoScroll) keepAwake(); else dropAwake();
-}
-document.addEventListener('visibilitychange',()=>{
-  if(document.visibilityState==='visible'){
-    if(recRunning||voskRunning||autoScroll) keepAwake();
-    /* 切回前台：手机上识别常常已被系统静默掐断，补一次启动（还在跑时 tryStartRec 会自己忽略） */
-    if(recRunning) setTimeout(()=>{ if(recRunning) tryStartRec(); },400);
-  }else{
-    dropAwake();
-  }
-});
-
-/* —— 手机端一次性提示 —— */
-function mobileTip(msg,ms=6000){
-  if(!IS_MOBILE || !msg) return;
-  const el=document.getElementById('mobTip');
-  if(!el) return;
-  const sp=el.querySelector('span');
-  if(sp) sp.textContent=msg;
-  el.classList.add('show');
-  clearTimeout(mobileTip._t);
-  mobileTip._t=setTimeout(()=>el.classList.remove('show'),ms);
-}
 
 /* ===== v0.15 翻页器（2.4G presenter，本质是个键盘） =====
    开启「使用翻页器」后：绑定过的按键会被 preventDefault 吃掉，不再触发浏览器滚动/翻页，
@@ -1527,11 +1418,6 @@ function tryStartRec(){
   catch(e){
     if(e && e.name==='InvalidStateError') return;        // 还在跑，忽略
     mlog('rec.start() 失败 '+e.name);
-    if(IS_IOS && /NotAllowed|Security/i.test(e.name||'')){
-      /* iOS 不允许定时器里启动识别：停下等用户点一下，别空转 */
-      pauseWithHint('iPhone 上识别中断了：点「继续跟读」再开一次（系统要求每次都由点击启动）');
-      return;
-    }
     setTimeout(()=>{ if(recRunning&&recg){ try{ recg.start(); }catch(_){} } },1000);
   }
 }
@@ -1572,22 +1458,7 @@ async function micDiag(){
 
 async function startOnline(){
   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-  if(!SR){
-    if(IS_IOS){
-      toast('这台 iPhone 的浏览器没有开放语音识别：请用 Safari 打开本页（iOS 14.5+），或改用「▶ 开始」自动滚动',7000);
-    }else if(IS_ANDROID){
-      toast('这个浏览器不支持语音识别：请用 Chrome 打开本页（华为/小米自带浏览器多不支持），或在设置里开启“语音输入”',7000);
-    }else{
-      toast('此浏览器不支持在线语音识别，请用 Chrome / Edge 打开');
-    }
-    setStatus('浏览器不支持','warn'); return;
-  }
-  /* 手机端：非 https 时浏览器根本不会给麦克风，提前说清楚，别让用户以为是程序坏了 */
-  if(IS_MOBILE && !IS_HTTPS){
-    toast('手机浏览器只在 https 页面才允许用麦克风：请打开 '+location.origin+' 的 https 地址，或先用自动滚动',7000);
-    setStatus('需要 HTTPS','warn');
-    return;
-  }
+  if(!SR){ toast('此浏览器不支持在线语音识别，请用 Chrome / Edge 打开本文件'); setStatus('浏览器不支持','warn'); return; }
   if(recRunning||speechStarting) return;
   if(voskRunning) stopOffline();        // v0.14：在线/离线互斥
   if(autoScroll) autoStop();            // v0.14：从自动滚动切过来时退出自动滚动
@@ -1601,17 +1472,10 @@ async function startOnline(){
     restoreMicBtns();
     const name=mic.name||'';
     if(name==='NotAllowedError'||name==='SecurityError'){
-      if(IS_IOS){
-        toast('麦克风被拒绝：点地址栏左侧「ᴀA / 锁」→ 网站设置 → 麦克风改成“允许”，或到 设置 → Safari → 麦克风 里放开；改完刷新页面再点一次',8000);
-      }else if(IS_ANDROID){
-        toast('麦克风被拒绝：点地址栏左侧的锁图标 → 权限 → 麦克风 → 允许；也给系统「设置 → 应用 → 浏览器 → 权限」里的麦克风放行',8000);
-      }else{
-        toast('麦克风被拒绝：请在地址栏的权限提示里选“允许”');
-      }
+      toast('麦克风被拒绝：请在地址栏的权限提示里选“允许”；若在内嵌预览窗口里，请用 Chrome/Edge 直接打开 index-v0.18.html 再试');
       setStatus('麦克风被拒','warn');
     }else if(name==='NotFoundError'){
-      toast(IS_MOBILE?'没找到麦克风：手机需要用带麦克风的耳机时，请确认耳机已连接并被系统识别':'未检测到麦克风设备，请连接麦克风后重试');
-      setStatus('无麦克风','warn');
+      toast('未检测到麦克风设备，请连接麦克风后重试'); setStatus('无麦克风','warn');
     }else{
       toast('无法访问麦克风：'+(name||'未知错误')); setStatus('麦克风异常','warn');
     }
@@ -1644,11 +1508,6 @@ async function startOnline(){
   };
   recg.onerror=e=>{
     const code=e.error; lastErrCode=code; mlog('✗ 识别错误 '+code); console.warn('speech error',code);
-    if(code==='service-not-allowed' && IS_IOS){
-      /* iPhone：设置 → Safari → 麦克风/语音识别 被关，或屏幕使用时间里限制了 Siri 与听写 */
-      pauseWithHint('iPhone 的语音识别被系统限制：设置 → Safari → 麦克风 选“允许”，并确认“屏幕使用时间 → 内容与隐私 → 麦克风/语音识别”没被关掉');
-      return;
-    }
     if(code==='not-allowed'||code==='service-not-allowed'){
       localStorage.removeItem(MIC_FLAG);
       micGrantedOnce=false;
@@ -1708,17 +1567,7 @@ async function startOnline(){
   alignFollowTo(from);
   recRunning=true; following=true; autoStop();
   updateAutoUi();
-  try{ recg.start(); }
-  catch(e){
-    console.warn(e);
-    const nm=(e&&e.name)||'';
-    if(IS_IOS && /NotAllowed|Security/i.test(nm)){
-      toast('iPhone 需要由点击直接启动识别：再点一次「🎤 语音跟读」；若反复失败，请确认 设置 → Safari → 麦克风 与 语音识别 已开启',8000);
-      pauseWithHint('iPhone 上识别启动被拦截：再点一次「继续跟读」');
-      return;
-    }
-    toast('启动识别失败：'+(e.message||e)); stopOnline(true); return;
-  }
+  try{ recg.start(); }catch(e){ console.warn(e); toast('启动识别失败：'+(e.message||e)); stopOnline(true); return; }
   setMode('在线跟读中','live');
   setStatus('识别中…','live');
   startStallWatch();                            // 只看识别有没有动静，不碰麦克风
@@ -1948,7 +1797,6 @@ function updateAutoUi(){
   else if(voskRunning) setStatus('离线识别中…','live');
   else if(autoScroll) setStatus('自动滚动中','live');
   else setStatus('待机','');
-  syncWake();                       // 任何模式变化后同步「屏幕常亮」
 }
 /* 字符位置 → 所在行号 */
 function lineOfChar(c){
@@ -1997,10 +1845,9 @@ function autoStart(){
   lastAutoTok=-1;
   autoScroll=true;
   updateAutoUi();
-  syncWake();                       // 手机：滚动期间保持亮屏
 }
 /* 只关状态，不动状态灯（stopOnline/stopOffline 里会自己重设） */
-function autoStop(){ autoScroll=false; updateAutoUi(); syncWake(); }
+function autoStop(){ autoScroll=false; updateAutoUi(); }
 
 /* v0.11：当前位置（切换模式时用它接续，而不是回到开头） */
 function currentReadPos(){
@@ -2350,6 +2197,29 @@ function padTogglePanel(force){
 }
 
 let lastT=performance.now();
+/* ===== v0.20 固定高亮框 =====
+   锚点位置不动，只有文字从框下滑过。左边缘恒为 anchorXpx()，
+   宽度取当前词宽（不小于 1.6 个字号），每帧只更新 top/宽度。 */
+const hlBoxEl=document.getElementById('hlBox');
+let hlBoxSig='';
+function updateHlBox(){
+  if(!hlOn){ if(hlBoxSig!=='off'){ hlBoxSig='off'; hlBoxEl.classList.add('hide'); } return; }
+  const sp=script.querySelector('.hlw');
+  if(!sp){ if(hlBoxSig!=='off'){ hlBoxSig='off'; hlBoxEl.classList.add('hide'); } return; }
+  const r=sp.getBoundingClientRect(), st=stage.getBoundingClientRect();
+  const fs=parseFloat(getComputedStyle(script).fontSize)||48;
+  if(r.bottom<st.top-4||r.top>st.bottom+4){ if(hlBoxSig!=='off'){ hlBoxSig='off'; hlBoxEl.classList.add('hide'); } return; }
+  const ax=anchorXpx();
+  const sig=ax+'|'+(r.top-st.top).toFixed(1)+'|'+r.width.toFixed(1)+'|'+r.height.toFixed(1);
+  if(sig===hlBoxSig) return;                       // 只在变化时写样式，避免每帧重排
+  hlBoxSig=sig;
+  hlBoxEl.classList.remove('hide');
+  hlBoxEl.style.left=ax+'px';
+  hlBoxEl.style.top=(r.top-st.top)+'px';
+  hlBoxEl.style.width=Math.max(r.width*1.05, fs*1.6)+'px';
+  hlBoxEl.style.height=r.height+'px';
+}
+
 function tick(now){
   const dt=Math.min(0.05,Math.max(0.001,(now-lastT)/1000)); lastT=now;
   const follow=(recRunning||voskRunning||following);
@@ -2377,6 +2247,7 @@ function tick(now){
 
   stepVertical(dt);
   stepHorizontal(dt);
+  updateHlBox();          // 固定高亮框：left 恒为锚点，随当前词换行只更新 top/宽度
 
   if(now-rateHudT>250){ rateHudT=now; updateRateHud(); }
   requestAnimationFrame(tick);
@@ -2391,7 +2262,6 @@ document.getElementById('pasteCancel').onclick=()=>document.getElementById('past
 document.getElementById('pasteOk').onclick=()=>{ const t=document.getElementById('pasteArea').value; if(t.trim()){ setScript(t); setMode('已载入',''); } document.getElementById('pasteModal').classList.remove('show'); };
 document.getElementById('helpBtn').onclick=()=>document.getElementById('helpModal').classList.add('show');
 /* v0.9：file:// 提示条 */
-{ const mt=document.getElementById('mobTipClose'); if(mt) mt.onclick=()=>document.getElementById('mobTip').classList.remove('show'); }
 { const fc=document.getElementById('fileWarnClose');
   if(fc) fc.onclick=()=>{ document.body.classList.remove('file-mode'); localStorage.setItem('v09.hideFileWarn','1'); };
   const fh=document.getElementById('fileWarnHow');
@@ -2449,14 +2319,7 @@ document.getElementById('resetBtn').onclick=()=>{
   searchFrom=0; tokCursor=0; lastHLKey=-1; spokenText=''; pendingT=null; updateProgress();
   setStatus(autoScroll?'自动滚动中':'待机', autoScroll?'live':'');
 };
-document.getElementById('fsBtn').onclick=()=>{
-  if(IS_IOS && !document.documentElement.requestFullscreen){
-    toast('iPhone 的 Safari 不支持网页全屏：点分享按钮 →「添加到主屏幕」，从桌面图标打开就是全屏无地址栏',7000);
-    return;
-  }
-  if(!document.fullscreenElement) stage.requestFullscreen && stage.requestFullscreen().catch(()=>{});
-  else document.exitFullscreen && document.exitFullscreen();
-};
+document.getElementById('fsBtn').onclick=()=>{ if(!document.fullscreenElement) stage.requestFullscreen(); else document.exitFullscreen(); };
 
 /* ===== v0.2 阅读锚点面板 ===== */
 const anchorPanel=document.getElementById('anchorPanel');
@@ -2619,6 +2482,7 @@ function setHlStyle(on){
   document.body.classList.toggle('hl-off',!hlOn);   // 只切样式，span 保留（横滚靠它测位置）
   if(hlBtn){ hlBtn.classList.toggle('on',hlOn); hlBtn.textContent=hlOn?'🖍 词语高亮':'🖍 高亮已关'; }
   localStorage.setItem('v03.hl',hlOn?'1':'0');
+  updateHlBox();                                    // 开关后立刻同步固定框
 }
 function toggleHl(){ setHlStyle(!hlOn); toast(hlOn?'词语高亮：开（读到哪个词就亮哪个）':'词语高亮：关（只保留整行聚焦）'); }
 if(hlBtn) hlBtn.onclick=toggleHl;
@@ -2746,15 +2610,6 @@ function importConfigFile(file){
   }
 }
 
-/* 手机旋转 / 地址栏收起：重排一次，否则行宽与锚点会错位 */
-let orientT=null;
-function relayoutSoon(){
-  clearTimeout(orientT);
-  orientT=setTimeout(()=>{ try{ applyAnchor(readPos); }catch(_){} },260);
-}
-window.addEventListener('orientationchange',relayoutSoon);
-window.addEventListener('resize',()=>{ if(IS_MOBILE) relayoutSoon(); });
-
 /* 恢复设置 */
 (function restore(){
   const f=localStorage.getItem('font'); if(f) setFontSelect(f);
@@ -2778,41 +2633,9 @@ window.addEventListener('resize',()=>{ if(IS_MOBILE) relayoutSoon(); });
   document.getElementById('sensVal').textContent=Math.round(sens*100);
   const hlv=localStorage.getItem('v03.hl'); if(hlv!==null) setHlStyle(hlv==='1');
   const ar=localStorage.getItem('v09.autorec'); if(ar!==null){ autoReconnect=(ar==='1'); document.getElementById('autoRecCheck').checked=autoReconnect; }
-  /* 提示条：桌面 file:// 说授权，手机非 https 说协议 */
-  if(localStorage.getItem('v09.hideFileWarn')!=='1'){
-    if(location.protocol==='file:'){
-      document.body.classList.add('file-mode');
-    }else if(!IS_HTTPS){
-      document.body.classList.add('file-mode');
-      const w=document.getElementById('fileWarn');
-      if(w){
-        const t=w.querySelector('span');
-        if(t) t.innerHTML='⚠ <b>当前不是 HTTPS：手机浏览器不允许使用麦克风</b>，请用 https 地址打开本页。';
-        const how=document.getElementById('fileWarnHow'); if(how) how.style.display='none';
-      }
-    }
-  }
-  /* 手机默认字号小一点，一屏能看到更多字 */
-  if(IS_MOBILE && localStorage.getItem('size')===null){
-    document.getElementById('sizeRange').value='32';
-  }
-  /* 手机上工具栏是横向滑动的一条：把最常用的排到最前面，
-     否则「▶ 开始」「🎤 在线跟读」会被挤到屏幕外，得先猜着滑一下才找得到。 */
-  if(IS_MOBILE){
-    const tb=document.getElementById('toolbar');
-    const grp=id=>{ const el=document.getElementById(id); return el?el.closest('.grp'):null; };
-    const gAuto=grp('autoBtn'), gMic=grp('micBtn'), gOpen=grp('openBtn'), gCfg=grp('expCfgBtn');
-    if(gAuto && gMic && gOpen){
-      tb.insertBefore(gAuto, tb.firstChild);
-      tb.insertBefore(gMic, gAuto.nextSibling);
-      tb.insertBefore(gOpen, gMic.nextSibling);
-      if(gCfg) tb.appendChild(gCfg);          // 导出/导入放最末，手机上少用
-    }
-  }
-  if(IS_IOS && !localStorage.getItem('v17.iosTip')){
-    setTimeout(()=>{ mobileTip('iPhone：点「🎤 在线跟读」开始，首次会询问麦克风；识别每句会自动续上，不要锁屏',9000); localStorage.setItem('v17.iosTip','1'); },1200);
-  }else if(IS_ANDROID && !localStorage.getItem('v17.andTip')){
-    setTimeout(()=>{ mobileTip('安卓：建议用 Chrome 打开；点「🎤 在线跟读」允许麦克风后可长时间朗读，别锁屏',9000); localStorage.setItem('v17.andTip','1'); },1200);
+  /* v0.9：file:// 打开时的提示条 */
+  if(location.protocol==='file:' && localStorage.getItem('v09.hideFileWarn')!=='1'){
+    document.body.classList.add('file-mode');
   }
   applyFont(); applySize(); applyLh(); applySpeed();
   syncAnchorInputs(); applyAnchor(-1);
