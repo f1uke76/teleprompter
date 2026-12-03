@@ -7,8 +7,11 @@ import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.os.Build;
+import android.os.Vibrator;
 import android.view.Choreographer;
+import android.view.GestureDetector;
 import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
 import android.view.View;
 
 /**
@@ -22,6 +25,8 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
     public interface Listener {
         void onTick(float frac, int line, int lineCount);   // 进度
         void onAutoEnd();
+        void onTextSizeChanged(float sizeSp);               // 双指捏合改字号
+        void onAnchorChanged(float xRatio, float yRatio);   // 长按高亮后拖锚点
     }
 
     private ScriptParser.Doc doc = new ScriptParser.Doc();
@@ -30,7 +35,15 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
     private final Paint pHl = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pNext = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pBar = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pAnchor = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rTmp = new RectF();
+
+    /* —— 触控 —— */
+    private final ScaleGestureDetector scaleDetector;
+    private final GestureDetector gestureDetector;
+    private final Vibrator vibrator;
+    private boolean anchorDrag;      // 长按高亮后进入：拖动改锚点
+    private boolean scaling;
 
     private float textSizePx;
     private float lineSpacing = 1.45f;
@@ -70,6 +83,12 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
         pHl.setColor(Color.parseColor("#66F2B429"));
         pNext.setColor(Color.parseColor("#2A8AA9FF"));
         pBar.setColor(Color.parseColor("#FFF2B429"));
+        pAnchor.setColor(Color.parseColor("#3DA9FC"));
+        pAnchor.setStrokeWidth(2f);
+
+        vibrator = (Vibrator) c.getSystemService(Context.VIBRATOR_SERVICE);
+        scaleDetector = new ScaleGestureDetector(c, scaleListener);
+        gestureDetector = new GestureDetector(c, gestureListener);
         setKeepScreenOn(true);
     }
 
@@ -383,34 +402,124 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
             }
         }
         pText.setColor(Color.parseColor("#E8EDF6"));
+
+        /* 长按高亮后进入锚点调整：给一个可见的十字准星反馈 */
+        if (anchorDrag) {
+            float d = getResources().getDisplayMetrics().density;
+            float ax = anchorXpx(), ay = anchorYpx();
+            float r = 12f * d, arm = 26f * d;
+            pAnchor.setStyle(Paint.Style.STROKE);
+            canvas.drawCircle(ax, ay, r, pAnchor);
+            canvas.drawLine(ax - arm, ay, ax + arm, ay, pAnchor);
+            canvas.drawLine(ax, ay - arm, ax, ay + arm, pAnchor);
+        }
     }
 
-    /* ================= 触摸 ================= */
+    /* ================= 触摸手势 ================= */
 
-    private long downT;
-    private float downX, downY;
+    /** 双指捏合：缩放字号 */
+    private final ScaleGestureDetector.SimpleOnScaleGestureListener scaleListener =
+            new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                @Override
+                public boolean onScaleBegin(ScaleGestureDetector d) {
+                    scaling = true;
+                    anchorDrag = false;
+                    return true;
+                }
+
+                @Override
+                public boolean onScale(ScaleGestureDetector d) {
+                    float sizeSp = textSizePx / getResources().getDisplayMetrics().scaledDensity;
+                    sizeSp = clamp(sizeSp * d.getScaleFactor(), 20f, 140f);
+                    setTextSizeSp(sizeSp);
+                    if (listener != null) listener.onTextSizeChanged(sizeSp);
+                    return true;
+                }
+
+                @Override
+                public void onScaleEnd(ScaleGestureDetector d) {
+                    scaling = false;
+                }
+            };
+
+    /** 单击跳转 / 拖动改进度 / 长按高亮进入锚点拖动 */
+    private final GestureDetector.SimpleOnGestureListener gestureListener =
+            new GestureDetector.SimpleOnGestureListener() {
+                @Override
+                public boolean onSingleTapUp(MotionEvent e) {
+                    if (anchorDrag || scaling) return true;
+                    int c = charAtPoint(e.getX(), e.getY());
+                    if (c >= 0) jumpToChar(c);
+                    return true;
+                }
+
+                @Override
+                public void onLongPress(MotionEvent e) {
+                    if (scaling || !isOnActiveLine(e.getX(), e.getY())) return;
+                    anchorDrag = true;
+                    buzz();
+                    invalidate();
+                }
+
+                @Override
+                public boolean onScroll(MotionEvent e1, MotionEvent e2,
+                                        float distanceX, float distanceY) {
+                    if (scaling) return true;
+                    if (anchorDrag) dragAnchor(distanceX, distanceY);
+                    else dragProgress(distanceX, distanceY);
+                    return true;
+                }
+            };
 
     @Override
     public boolean onTouchEvent(MotionEvent e) {
-        switch (e.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                downT = System.currentTimeMillis();
-                downX = e.getX(); downY = e.getY();
-                return true;
-            case MotionEvent.ACTION_UP: {
-                float dx = Math.abs(e.getX() - downX), dy = Math.abs(e.getY() - downY);
-                if (dx < 20 && dy < 20 && System.currentTimeMillis() - downT < 400) {
-                    int c = charAtPoint(e.getX(), e.getY());
-                    if (c >= 0) {
-                        jumpToChar(c);
-                        return true;
-                    }
-                }
-                performClick();
-                return true;
-            }
+        scaleDetector.onTouchEvent(e);
+        gestureDetector.onTouchEvent(e);
+        int act = e.getActionMasked();
+        if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+            if (anchorDrag) { anchorDrag = false; invalidate(); }
         }
-        return super.onTouchEvent(e);
+        return true;
+    }
+
+    /** 是否点在当前行（高亮所在行）的文字范围里 */
+    private boolean isOnActiveLine(float x, float y) {
+        int c = charAtPoint(x, y);
+        return c >= 0 && ScriptParser.lineOfChar(doc, c) == activeLine;
+    }
+
+    @SuppressWarnings("deprecation")
+    private void buzz() {
+        if (vibrator == null) return;
+        try { vibrator.vibrate(35); } catch (Throwable ignored) { }
+    }
+
+    /** 左右拖 = 行内进度；上下拖 = 切行。直接跟手，不叠滑行动画 */
+    private void dragProgress(float dx, float dy) {
+        int n = doc.text.length();
+        if (n == 0 || activeLine < 0 || activeLine >= doc.lines.size()) return;
+        ScriptParser.Line ln = doc.lines.get(activeLine);
+        int len = ln.e - ln.s;
+        float charW = len > 0 ? ln.w / len : textSizePx;
+        // GestureDetector 的 distanceX/Y 是「起点 - 终点」：向左/向上滑为正，应让进度前进
+        float dChars = dx / Math.max(1f, charW)
+                + (dy / lineHeight()) * Math.max(1f, len);
+        posChar = clamp(posChar + dChars, 0, n - 1);
+        desiredChar = posChar;
+        seek = null;
+        updateActive();
+        scrollPos = targetScroll();
+        invalidate();
+        report(true);
+    }
+
+    /** 长按高亮后拖动：改锚点位置（屏幕比例），并通知设置面板同步滑块 */
+    private void dragAnchor(float dx, float dy) {
+        anchorXRatio = clamp(anchorXRatio - dx / Math.max(1, getWidth()), 0.05f, 0.6f);
+        anchorYRatio = clamp(anchorYRatio - dy / Math.max(1, getHeight()), 0.1f, 0.85f);
+        relayout();
+        if (listener != null) listener.onAnchorChanged(anchorXRatio, anchorYRatio);
+        invalidate();
     }
 
     @Override

@@ -12,10 +12,7 @@ import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.ClipDrawable;
-import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.LayerDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -193,6 +190,23 @@ public class MainActivity extends Activity implements DebugApi.Host {
                 paintModeButtons();
                 paintStatus(1f, tv.getDoc().lines.size() - 1, tv.getDoc().lines.size());
                 Logger.i("mode", "auto end");
+            }
+            @Override public void onTextSizeChanged(float v) {
+                sizeSp = v;
+                if (sbSize != null) sbSize.setProgress(Math.round(v - 20f));
+                if (lbSize != null) lbSize.setText(String.format("%.0f sp", v));
+                sp.edit().putFloat("size", v).apply();
+                Logger.i("touch", "捏合字号=" + String.format("%.1f", v));
+            }
+            @Override public void onAnchorChanged(float x, float y) {
+                axVal = x * 100f;
+                ayVal = y * 100f;
+                if (sbAx != null) sbAx.setProgress(Math.round(axVal) - 5);
+                if (sbAy != null) sbAy.setProgress(Math.round(ayVal) - 10);
+                if (lbAx != null) lbAx.setText(String.format("%.0f%%", axVal));
+                if (lbAy != null) lbAy.setText(String.format("%.0f%%", ayVal));
+                sp.edit().putFloat("ax", axVal).putFloat("ay", ayVal).apply();
+                Logger.i("touch", "锚点 x=" + Math.round(axVal) + "% y=" + Math.round(ayVal) + "%");
             }
         });
         panel = buildPanel();
@@ -754,25 +768,14 @@ public class MainActivity extends Activity implements DebugApi.Host {
      * 所有滑块共用，保证 app 内与网页端一致。
      */
     private void styleSlider(SeekBar sb) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor("#2A2F3A"));
-        bg.setCornerRadius(dip(2));
-        GradientDrawable fg = new GradientDrawable();
-        fg.setColor(Color.parseColor("#3DA9FC"));
-        fg.setCornerRadius(dip(2));
-        LayerDrawable ld = new LayerDrawable(new Drawable[]{
-                new ClipDrawable(bg, Gravity.START, ClipDrawable.HORIZONTAL),
-                new ClipDrawable(fg, Gravity.START, ClipDrawable.HORIZONTAL)});
-        ld.setId(0, android.R.id.background);
-        ld.setId(1, android.R.id.progress);
-        sb.setProgressDrawable(ld);
-
-        GradientDrawable thumb = new GradientDrawable();
-        thumb.setShape(GradientDrawable.OVAL);
-        thumb.setColor(Color.parseColor("#3DA9FC"));
-        thumb.setSize(dip(14), dip(14));
-        thumb.setStroke(dip(2), Color.parseColor("#D6EEFF"));
-        sb.setThumb(thumb);
+        /* 网页版观感：细浅灰轨道 + 蓝色小圆 thumb。
+           用系统原生 SeekBar 加 tint 着色，比自己拼 LayerDrawable 稳（内缩会把轨道画没）。 */
+        sb.setProgressTintList(android.content.res.ColorStateList.valueOf(
+                Color.parseColor("#D8DADD")));
+        sb.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(
+                Color.parseColor("#555A66")));
+        sb.setThumbTintList(android.content.res.ColorStateList.valueOf(
+                Color.parseColor("#3DA9FC")));
         sb.setMinimumHeight(dip(30));
     }
 
