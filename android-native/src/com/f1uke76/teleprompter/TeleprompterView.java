@@ -7,6 +7,7 @@ import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.os.Build;
+import android.os.SystemClock;
 import android.os.Vibrator;
 import android.view.Choreographer;
 import android.view.GestureDetector;
@@ -67,6 +68,14 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
     private float cps = 3.0f;
     private long lastFrameNs;
     private boolean looping;
+
+    /* —— 跟读推进（对齐网页版 v0.3 跟随引擎：匀速自由轮 + 识别只做缓慢纠偏）——
+       旧写法每来一次识别结果就让 posChar 猛追目标，追到就停，于是「冲一下、停一下」，
+       这正是网页版注释里说的那种一顿一顿。改成按估算语速匀速走，识别只用来纠偏。 */
+    private float rateCps;        // 语速估计（字/秒），由识别推进速率低通而来
+    private float vDrive;         // 驱动速度（字/秒），限幅变化率后跟随 rateCps
+    private float vApplied;       // 实际施加速度（再低通一次，纠偏不冲击画面）
+    private long lastAdvMs;       // 最近一次识别推进的时刻（停顿判定）
 
     private Seek seek;                     // 快进/快退滑行
     private Listener listener;
@@ -131,10 +140,12 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
             ln.cx[len] = acc;
             ln.w = acc;
             ln.tx = aX;                 // 未读到的行：行首对齐锚点
+            ln.txT = aX;
+            ln.pending = false;
         }
         /* 网页版 applyAnchor()：重排后当前行要由当前字符重算，高亮词重新贴回锚点。
            否则字号/锚点/旋转一变，当前行就退回行首对齐，锚点看起来「没固定」。 */
-        updateActive();
+        updateActive(true);
         invalidate();
     }
 
@@ -176,6 +187,7 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
         autoScroll = true;
         voiceOn = false;
         seek = null;
+        rateCps = 0f; vDrive = 0f; vApplied = 0f; lastAdvMs = 0;
         ensureLoop();
     }
 
@@ -188,18 +200,40 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
         autoScroll = false;
         seek = null;
         desiredChar = posChar;
+        /* 跟读从静止起步：语速未知，先按自动滚动速度起，等识别推进再纠正 */
+        rateCps = 0f;
+        vDrive = 0f;
+        vApplied = 0f;
+        lastAdvMs = 0;
         ensureLoop();
     }
 
     public void stopVoice() { voiceOn = false; }
 
-    /** 识别结果 → 目标位置（字符下标）。跟读中画面会平滑追过去。 */
+    /**
+     * 识别结果 → 目标位置（字符下标）。
+     * 这里只记「读到哪了」，并顺手估算语速；画面由 doFrame 按估算速度匀速推进，
+     * 不直接追这个值（直追就会一冲一停，网页版 v0.3 已经踩过）。
+     */
     public void setVoiceTarget(int charIdx) {
         if (!voiceOn || seek != null) return;
         int n = doc.text.length();
         if (charIdx < 0) return;
         if (charIdx >= n) charIdx = n - 1;
-        if (charIdx > desiredChar) desiredChar = charIdx;   // 只前进，别被识别抖动拉回去
+        if (charIdx <= desiredChar) return;          // 只前进，别被识别抖动拉回去
+
+        long now = SystemClock.uptimeMillis();
+        if (lastAdvMs > 0) {
+            float dt = (now - lastAdvMs) / 1000f;
+            if (dt > 0.06f && dt < 5f) {
+                float inst = (charIdx - desiredChar) / dt;
+                if (inst >= 0.6f && inst <= 16f) {   // 过滤不可能的跳变（跳读/误匹配）
+                    rateCps += (inst - rateCps) * (1f - (float) Math.exp(-dt / 1.6f));
+                }
+            }
+        }
+        lastAdvMs = now;
+        desiredChar = charIdx;
     }
 
     /* ---- 位置控制 ---- */
@@ -210,7 +244,7 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
         posChar = c;
         desiredChar = c;
         seek = null;
-        updateActive();                 // 立刻把该行横向归位（不然停在行首）
+        updateActive(true);             // 立刻把该行横向归位（不然停在行首）
         scrollPos = targetScroll();
         invalidate();
         report(true);
@@ -278,16 +312,36 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
                 }
                 desiredChar = posChar;
             } else if (voiceOn) {
-                float d = desiredChar - posChar;
-                if (d > 0.05f) {
-                    float k = 1f - (float) Math.exp(-dt / 0.18);   // 约 180ms 追上
-                    float step = d * k;
-                    float cap = 12f * dt;                          // 最多 12 字/秒，不瞬移
-                    if (step > cap) step = cap;
-                    posChar += step;
-                } else if (d < -0.5f) {
-                    posChar += d * 0.06f;                          // 落后修正（极少触发）
-                }
+                /*
+                 * 跟读推进 = 网页版 v0.3 跟随引擎的同一套思路：
+                 *   ① 位置按「估算语速」匀速前进（自由轮），不是追识别结果；
+                 *   ② 速度跟随语速估计，但每秒最多变 12% —— 识别抖动不会变成速度抖动；
+                 *   ③ 识别位置只用来做缓慢纠偏（比例项，再低通 0.3s）；
+                 *   ④ 超过 1.2s 没有新结果 → 速度归零，原地停住（不倒退）。
+                 * 这样画面是一条匀速滑行的读稿线，不会「冲一下、停一下」。
+                 */
+                long now = SystemClock.uptimeMillis();
+                float targetV = clamp(rateCps > 0 ? rateCps : cps, 0.8f, 12f);
+                if (vDrive <= 0) vDrive = targetV;
+                float lim = Math.max(0.02f, vDrive * 0.12f * dt);
+                vDrive += clamp(targetV - vDrive, -lim, lim);
+
+                boolean idle = lastAdvMs == 0 || (now - lastAdvMs) > 1200;
+                float drive = idle ? 0f : vDrive;
+
+                float err = desiredChar - posChar;
+                float v = drive + err * 0.45f;                // 比例纠偏：落后就稍快，超前就收
+                if (v < 0) v = 0;
+                float cap = Math.max(2f * Math.max(drive, 0.5f), 1.2f);
+                if (v > cap) v = cap;
+                vApplied += (v - vApplied) * Math.min(1f, dt / 0.30f);
+                posChar += vApplied * dt;
+
+                /* 长期漂移兜底：和识别位置差超过 4 字就慢慢拉回（软拉，不硬夹位——
+                   硬夹会在识别跳变那一帧产生一次瞬移，正是「跳一下」的来源） */
+                float d2 = desiredChar - posChar;
+                if (d2 > 4f) posChar += (d2 - 4f) * Math.min(1f, dt);
+                else if (d2 < -4f) posChar -= (-d2 - 4f) * Math.min(1f, dt);
             }
             posChar = clamp(posChar, 0, Math.max(0, n - 1));
 
@@ -300,14 +354,49 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
             report(false);
         }
 
+        /* 各行 tx 朝目标滑过去（换行“滑回锚点”，对齐网页版 stepHorizontal） */
+        stepHorizontal(dt);
+
         invalidate();
-        if (autoScroll || voiceOn || seek != null) {
+        if (autoScroll || voiceOn || seek != null || hasPending()) {
             Choreographer.getInstance().postFrameCallback(this);
         }
     }
 
+    /**
+     * 横向平滑：每行 tx 朝 txT 一阶趋近（τ≈45ms）。
+     * 换行后上一行是「滑回」锚点、字号/锚点变化也是滑过去，不会瞬跳一下。
+     * 限速取 8000px/s：手机字号大（一个汉字可能 100~420px），网页版那个 900px/s
+     * 在高语速下会让 tx 追不上目标、画面像卡住，这里必须放宽，只用来挡极端跳变。
+     */
+    private void stepHorizontal(float dt) {
+        float a = Math.min(1f, dt / 0.045f);
+        float maxStep = 8000f * dt;
+        for (int i = 0; i < doc.lines.size(); i++) {
+            ScriptParser.Line ln = doc.lines.get(i);
+            if (!ln.pending) continue;
+            float d = ln.txT - ln.tx;
+            if (Math.abs(d) < 0.1f) {
+                ln.tx = ln.txT;
+                ln.pending = false;
+            } else {
+                float step = d * a;
+                if (Math.abs(step) > maxStep) step = (step > 0 ? 1f : -1f) * maxStep;
+                ln.tx += step;
+            }
+        }
+    }
+
+    private boolean hasPending() {
+        for (int i = 0; i < doc.lines.size(); i++) if (doc.lines.get(i).pending) return true;
+        return false;
+    }
+
     /** 每帧重算当前行、当前词元、各行的横向偏移 */
-    private void updateActive() {
+    private void updateActive() { updateActive(false); }
+
+    /** @param immediate true = 直接到位（跳转/重排/拖锚点）；false = 交给 stepHorizontal 滑过去 */
+    private void updateActive(boolean immediate) {
         if (doc.lines.isEmpty()) return;
         int c = (int) Math.floor(posChar);
         int li = ScriptParser.lineOfChar(doc, c);
@@ -316,10 +405,14 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
          * 排版规则（与网页版 v0.22 一致）：句子默认左边对齐锚点，
          * 只有「正在滚动」的这一句出列向左走；一旦滚过换到下一句，立刻恢复左对齐，
          * 和还没滚到的句子长得一样。之前只设当前行、从不复位，读过的句子会一直歪着。
+         * 复位也走平滑（网页版改 txT 由 stepHorizontal 滑回去），否则换行瞬间会“跳一下”。
          */
         if (lastActiveLine >= 0 && lastActiveLine != activeLine
                 && lastActiveLine < doc.lines.size()) {
-            doc.lines.get(lastActiveLine).tx = anchorXpx();
+            ScriptParser.Line prev = doc.lines.get(lastActiveLine);
+            prev.txT = anchorXpx();
+            if (immediate) { prev.tx = prev.txT; prev.pending = false; }
+            else prev.pending = true;
         }
         lastActiveLine = activeLine;
         ScriptParser.Line ln = doc.lines.get(activeLine);
@@ -329,7 +422,15 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
          * 结果永远只取第一个字宽插值，高亮词根本不贴锚点 —— 核心功能丢失。
          */
         float inLine = posChar - ln.s;
-        ln.tx = anchorXpx() - xAt(ln, inLine);
+        ln.txT = anchorXpx() - xAt(ln, inLine);
+        if (immediate) {
+            ln.tx = ln.txT;
+            ln.pending = false;
+        } else {
+            /* 跟读时 posChar 每帧连续变化，目标跟着连续变，平滑几乎不产生滞后；
+               换行那一下的目标跳变会被它吸收成一次滑动，而不是瞬跳 */
+            ln.pending = true;
+        }
         int ti = ScriptParser.tokenAtOrBefore(doc, c);
         /* 光标正好落在词边界（吸附到句首就是这样）：取本行的下一个词，
            否则会取到上一行最后一个词，导致高亮整行不显示 */
@@ -606,7 +707,7 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
         posChar = ln.s;
         desiredChar = posChar;
         seek = null;
-        updateActive();
+        updateActive(true);
         scrollPos = li * lineH;
         invalidate();
         report(true);
@@ -631,7 +732,7 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
         posChar = clamp(posChar + dChars, 0, n - 1);
         desiredChar = posChar;
         seek = null;
-        updateActive();
+        updateActive(true);
         scrollPos = targetScroll();
         invalidate();
         report(true);
@@ -653,8 +754,13 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
     /** 只按新锚点重设各行 tx（拖动时每帧重排太慢，字宽数组不用重建） */
     private void reanchor() {
         float aX = anchorXpx();
-        for (int i = 0; i < doc.lines.size(); i++) doc.lines.get(i).tx = aX;
-        updateActive();          // 当前行由当前字符重新贴到新锚点
+        for (int i = 0; i < doc.lines.size(); i++) {
+            ScriptParser.Line ln = doc.lines.get(i);
+            ln.tx = aX;
+            ln.txT = aX;
+            ln.pending = false;      // 拖锚点要跟手，不能滞后
+        }
+        updateActive(true);          // 当前行由当前字符重新贴到新锚点
         invalidate();
     }
 

@@ -29,6 +29,8 @@ public class ScriptParser {
         public float[] cx;        // 行内每个字符左边缘的 x（相对行首）
         public float w;           // 行宽（px）
         public float tx;          // 当前横向偏移（px），使 anchorX = tx + cx[i]
+        public float txT;         // 目标横向偏移：tx 每帧朝它滑过去，换行“滑回锚点”而不是瞬跳
+        public boolean pending;   // tx 还没走到 txT
         public int sentences;     // 本行拼了几句
         public int para;          // 段落下标
     }
