@@ -1,0 +1,1320 @@
+package com.f1uke76.teleprompter;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.text.InputType;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.GridLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.List;
+
+/**
+ * 提词器 · 原生安卓版。
+ *
+ * 三种模式随时互切、互不复位：
+ *   ▶ 自动滚动   —— 按 字/秒 匀速推进（标点也计字）
+ *   🎤 在线跟读   —— 系统 SpeechRecognizer，识别到哪跟到哪
+ *   🎧 离线跟读   —— 内置 Vosk 中文小模型，不联网
+ *
+ * 统一位置模型：所有模式只推进 TeleprompterView 的 posChar，观感完全一致。
+ *
+ * 调试规范：功能/按键/页面/提示都有 DebugApi 通道；关于软件连点五次进调试页，
+ * 故障细节只写日志，界面只给简短提示。
+ */
+public class MainActivity extends Activity implements DebugApi.Host {
+
+    private static final int REQ_FILE = 11;
+    private static final int REQ_EXPORT = 12;
+    private static final int REQ_IMPORT = 13;
+    private static final int REQ_MIC = 14;
+
+    private static final String MODE_IDLE = "idle";
+    private static final String MODE_AUTO = "auto";
+    private static final String MODE_ONLINE = "online";
+    private static final String MODE_OFFLINE = "offline";
+
+    private static final String[] FONT_NAMES = {
+            "默认", "无衬线", "衬线", "等宽", "细体", "中黑"
+    };
+    private static final String[] FONT_FACES = {
+            "sans-serif", "sans-serif", "serif", "monospace", "sans-serif-light", "sans-serif-medium"
+    };
+
+    private FrameLayout root;
+    private TeleprompterView tv;
+    private TextView status;
+    private LinearLayout panel, debugPanel;
+    private Button btnAuto, btnOnline, btnOffline;
+    private SeekBar sbSpeed, sbSize, sbLh, sbAy, sbAx;
+    private TextView lbSize, lbLh, lbAy, lbAx;
+    private EditText etCps;
+    private Spinner spFont;
+    private CheckBox cbHl;
+    private TextView tvAbout;
+    private TextView tvState, tvLog;
+
+    private VoskEngine vosk;
+    private OnlineAsrEngine online;
+    private Matcher matcher;
+    private SharedPreferences sp;
+
+    private String mode = MODE_IDLE;
+    private String page = "main";
+    private String lastAsr = "";
+
+    private float sizeSp = 32f, lhVal = 1.45f, ayVal = 42f, axVal = 18f;
+    private int fontIdx = 0;
+    private List<PadConfig.Bind> pad;
+    private int aboutHits;
+    private long aboutFirstHit;
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        Logger.init(this);
+        sp = getSharedPreferences("tp", MODE_PRIVATE);
+        pad = PadConfig.fromJson(sp.getString("pad", null));
+        buildUi();
+        applySettings();
+        loadDemo();
+        DebugApi.handleIntent(getIntent(), this);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        DebugApi.handleIntent(intent, this);
+    }
+
+    /* ==================== UI ==================== */
+
+    private void buildUi() {
+        root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#0E1117"));
+
+        tv = new TeleprompterView(this);
+        tv.setListener(new TeleprompterView.Listener() {
+            @Override public void onTick(float frac, int line, int lineCount) {
+                paintStatus(frac, line, lineCount);
+            }
+            @Override public void onAutoEnd() {
+                mode = MODE_IDLE;
+                paintModeButtons();
+                paintStatus(1f, tv.getDoc().lines.size() - 1, tv.getDoc().lines.size());
+                Logger.i("mode", "auto end");
+            }
+        });
+        root.addView(tv, new FrameLayout.LayoutParams(-1, -1));
+
+        /* 顶栏：打开 / 粘贴 / 三模式 / 设置 */
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.VERTICAL);
+        top.setBackgroundColor(Color.parseColor("#E6161A22"));
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(dip(6), dip(6), dip(6), dip(6));
+
+        row.addView(btn("📂 打开", v -> openFile()));
+        row.addView(btn("📋 粘贴", v -> pasteDialog()));
+        btnAuto = btn("▶ 自动", v -> {
+            if (MODE_AUTO.equals(mode)) setMode(MODE_IDLE); else setMode(MODE_AUTO);
+        });
+        row.addView(btnAuto);
+        btnOnline = btn("🎤 在线", v -> {
+            if (MODE_ONLINE.equals(mode)) setMode(MODE_IDLE); else setMode(MODE_ONLINE);
+        });
+        row.addView(btnOnline);
+        btnOffline = btn("🎧 离线", v -> {
+            if (MODE_OFFLINE.equals(mode)) setMode(MODE_IDLE); else setMode(MODE_OFFLINE);
+        });
+        row.addView(btnOffline);
+        row.addView(btn("⚙ 设置", v -> togglePage("settings")));
+        hs.addView(row);
+        top.addView(hs);
+        root.addView(top, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+
+        /* 底部状态栏 */
+        status = new TextView(this);
+        status.setTextColor(Color.parseColor("#AEB8C9"));
+        status.setTextSize(12);
+        status.setSingleLine(true);
+        status.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        status.setPadding(dip(12), dip(7), dip(12), dip(8));
+        status.setBackgroundColor(Color.parseColor("#B3161A22"));
+        status.setText("待机 · 0%");
+        root.addView(status, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+
+        /* 设置面板 */
+        panel = buildPanel();
+        panel.setVisibility(View.GONE);
+        FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        plp.bottomMargin = dip(36);
+        root.addView(panel, plp);
+
+        /* 调试面板（关于软件连点五次） */
+        debugPanel = buildDebugPanel();
+        debugPanel.setVisibility(View.GONE);
+        root.addView(debugPanel, new FrameLayout.LayoutParams(-1, -1));
+
+        setContentView(root);
+        paintModeButtons();
+    }
+
+    private LinearLayout buildPanel() {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setBackgroundColor(Color.parseColor("#F2161A22"));
+        wrap.setPadding(dip(14), dip(8), dip(14), dip(8));
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+
+        /* —— 速度：滑块 + 直接输入 —— */
+        col.addView(section("滚动速度"));
+        LinearLayout speedRow = new LinearLayout(this);
+        speedRow.setOrientation(LinearLayout.HORIZONTAL);
+        speedRow.setGravity(Gravity.CENTER_VERTICAL);
+        final SeekBar sbSpeedLocal = new SeekBar(this);
+        sbSpeedLocal.setMax(50);
+        speedRow.addView(sbSpeedLocal, new LinearLayout.LayoutParams(0, dip(34), 1f));
+        etCps = new EditText(this);
+        etCps.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        etCps.setTextSize(13);
+        etCps.setGravity(Gravity.CENTER);
+        etCps.setTextColor(Color.parseColor("#E8EDF6"));
+        etCps.setBackground(roundBg("#232936", 8));
+        etCps.setPadding(dip(4), 0, dip(4), 0);
+        speedRow.addView(etCps, new LinearLayout.LayoutParams(dip(66), dip(34)));
+        TextView unit = new TextView(this);
+        unit.setText(" 字/秒");
+        unit.setTextColor(Color.parseColor("#8FA0B8"));
+        unit.setTextSize(11.5f);
+        speedRow.addView(unit);
+        col.addView(speedRow);
+
+        sbSpeedLocal.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
+                if (!fromUser) return;
+                float cps = 2f + p / 50f * 5f;
+                tv.setCps(cps);
+                etCps.setText(String.format("%.1f", cps));
+                save("cps", cps);
+            }
+            public void onStartTrackingTouch(SeekBar s) { }
+            public void onStopTrackingTouch(SeekBar s) { }
+        });
+        etCps.setOnEditorActionListener((v, actionId, e) -> {
+            commitCpsInput();
+            return true;
+        });
+        etCps.setOnFocusChangeListener((v, has) -> {
+            if (!has) commitCpsInput();
+        });
+        this.sbSpeed = sbSpeedLocal;
+
+        /* —— 字号 / 行距 —— */
+        col.addView(section("字号"));
+        sbSize = addSlider(col, 120);
+        lbSize = sliderLabel(col);
+        col.addView(section("行距"));
+        sbLh = addSlider(col, 13);
+        lbLh = sliderLabel(col);
+        col.addView(section("锚点位置（当前字的屏幕位置）"));
+        sbAy = addSlider(col, 75);
+        lbAy = sliderLabel(col);
+        sbAx = addSlider(col, 55);
+        lbAx = sliderLabel(col);
+
+        /* —— 字体 —— */
+        col.addView(section("字体"));
+        spFont = new Spinner(this);
+        ArrayAdapter<String> fa = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_dropdown_item, FONT_NAMES);
+        spFont.setAdapter(fa);
+        col.addView(spFont, new LinearLayout.LayoutParams(-1, dip(40)));
+        spFont.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                fontIdx = pos;
+                tv.setTypeface(Typeface.create(FONT_FACES[pos], Typeface.NORMAL));
+                save("font", pos);
+                Logger.i("ui", "font=" + FONT_NAMES[pos]);
+            }
+            public void onNothingSelected(AdapterView<?> p) { }
+        });
+
+        /* —— 高亮 —— */
+        cbHl = new CheckBox(this);
+        cbHl.setText("词语高亮");
+        cbHl.setTextColor(Color.parseColor("#CFD8E6"));
+        cbHl.setChecked(true);
+        cbHl.setOnCheckedChangeListener((b, on) -> {
+            tv.setHighlight(on);
+            saveBool("hl", on);
+            Logger.i("ui", "highlight=" + on);
+        });
+        col.addView(cbHl);
+
+        /* —— 翻页器 5 键 —— */
+        col.addView(section("翻页器按键（单击触发，可单独关闭）"));
+        for (final PadConfig.Bind bind : pad) {
+            LinearLayout r = new LinearLayout(this);
+            r.setOrientation(LinearLayout.HORIZONTAL);
+            r.setGravity(Gravity.CENTER_VERTICAL);
+            r.setPadding(0, dip(3), 0, dip(3));
+
+            TextView name = new TextView(this);
+            name.setText(bind.keyName);
+            name.setTextColor(Color.parseColor("#CFD8E6"));
+            name.setTextSize(13);
+            name.setLayoutParams(new LinearLayout.LayoutParams(dip(62), -2));
+            r.addView(name);
+
+            final Button act = btn(PadConfig.labelOf(bind.action), null);
+            act.setTextSize(12f);
+            act.setLayoutParams(new LinearLayout.LayoutParams(0, dip(32), 1f));
+            act.setOnClickListener(v -> pickAction(bind, act));
+            r.addView(act);
+
+            final CheckBox cb = new CheckBox(this);
+            cb.setChecked(bind.enabled);
+            cb.setOnCheckedChangeListener((b, on) -> {
+                bind.enabled = on;
+                savePad();
+                Logger.i("pad", bind.id + " enabled=" + on);
+            });
+            r.addView(cb);
+            col.addView(r);
+        }
+
+        /* —— 配置 / 关于 —— */
+        LinearLayout ioRow = new LinearLayout(this);
+        ioRow.setOrientation(LinearLayout.HORIZONTAL);
+        ioRow.setPadding(0, dip(8), 0, dip(2));
+        ioRow.addView(btn("⬇ 导出", v -> exportConfig()));
+        ioRow.addView(btn("⬆ 导入", v -> importConfig()));
+        ioRow.addView(btn("✕ 关闭", v -> togglePage("settings")));
+        col.addView(ioRow);
+
+        tvAbout = new TextView(this);
+        tvAbout.setText("关于提词器 · v" + verName());
+        tvAbout.setTextColor(Color.parseColor("#66707F"));
+        tvAbout.setTextSize(11f);
+        tvAbout.setPadding(0, dip(8), 0, dip(6));
+        tvAbout.setOnClickListener(v -> onAboutClick());
+        col.addView(tvAbout);
+
+        sv.addView(col);
+        wrap.addView(sv, new LinearLayout.LayoutParams(-1, dpHeight(0.62f)));
+        return wrap;
+    }
+
+    /** 设置面板可用高度：按屏幕比例，避免小屏溢出 */
+    private int dpHeight(float ratio) {
+        int h = getResources().getDisplayMetrics().heightPixels;
+        return (int) (h * ratio);
+    }
+
+    private LinearLayout buildDebugPanel() {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setBackgroundColor(Color.parseColor("#F70E1117"));
+        wrap.setPadding(dip(12), dip(10), dip(12), dip(10));
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView t = new TextView(this);
+        t.setText("调试");
+        t.setTextColor(Color.parseColor("#E8EDF6"));
+        t.setTextSize(15);
+        t.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1f));
+        head.addView(t);
+        head.addView(btn("✕", v -> togglePage("debug")));
+        wrap.addView(head);
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+
+        col.addView(miniLabel("状态（可读）"));
+        tvState = new TextView(this);
+        tvState.setTextColor(Color.parseColor("#9FE8B0"));
+        tvState.setTextSize(9.5f);
+        tvState.setTypeface(Typeface.MONOSPACE);
+        tvState.setTextIsSelectable(true);
+        col.addView(tvState);
+
+        col.addView(miniLabel("日志（最近 200 条）"));
+        tvLog = new TextView(this);
+        tvLog.setTextColor(Color.parseColor("#B9C4D4"));
+        tvLog.setTextSize(9f);
+        tvLog.setTypeface(Typeface.MONOSPACE);
+        tvLog.setTextIsSelectable(true);
+        col.addView(tvLog);
+
+        sv.addView(col);
+        wrap.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        LinearLayout r1 = new LinearLayout(this);
+        r1.setOrientation(LinearLayout.HORIZONTAL);
+        r1.addView(btn("刷新", v -> refreshDebug()));
+        r1.addView(btn("复制状态", v -> copy(DebugApi.stateText(this), "状态已复制")));
+        r1.addView(btn("复制日志", v -> copy(Logger.tail(400), "日志已复制")));
+        r1.addView(btn("清空", v -> {
+            Logger.clear();
+            refreshDebug();
+        }));
+        wrap.addView(r1);
+
+        wrap.addView(miniLabel("测试按键"));
+        GridLayout gk = new GridLayout(this);
+        gk.setColumnCount(5);
+        for (final PadConfig.Bind bind : pad) {
+            Button b = btn(bind.keyName, v -> {
+                boolean ok = key(bind.keyCode);
+                tip(bind.keyName + " → " + PadConfig.labelOf(bind.action) + (ok ? "" : "（未处理）"));
+                refreshDebug();
+            });
+            b.setTextSize(10.5f);
+            GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
+            lp.width = 0;
+            lp.height = dip(34);
+            lp.columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f);
+            lp.setMargins(0, 0, dip(4), dip(4));
+            b.setLayoutParams(lp);
+            gk.addView(b);
+        }
+        wrap.addView(gk);
+
+        wrap.addView(miniLabel("测试动作"));
+        GridLayout ga = new GridLayout(this);
+        ga.setColumnCount(3);
+        for (final String a : actionList()) {
+            Button b = btn(a, v -> {
+                try {
+                    tip(call(a, new JSONObject()));
+                } catch (Exception e) {
+                    tip("失败：" + e.getMessage());
+                }
+                refreshDebug();
+            });
+            b.setTextSize(10.5f);
+            GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
+            lp.width = 0;
+            lp.height = dip(34);
+            lp.columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f);
+            lp.setMargins(0, 0, dip(4), dip(4));
+            b.setLayoutParams(lp);
+            ga.addView(b);
+        }
+        wrap.addView(ga);
+
+        /* 任意动作：覆盖全部可调用接口，不必为每个动作都摆一个按钮 */
+        wrap.addView(miniLabel("自定义动作（动作名 + JSON 参数）"));
+        LinearLayout cr = new LinearLayout(this);
+        cr.setOrientation(LinearLayout.HORIZONTAL);
+        cr.setGravity(Gravity.CENTER_VERTICAL);
+        final EditText ea = new EditText(this);
+        ea.setHint("setCps");
+        ea.setTextSize(11);
+        ea.setTextColor(Color.parseColor("#E8EDF6"));
+        ea.setHintTextColor(Color.parseColor("#5C6675"));
+        ea.setSingleLine(true);
+        ea.setBackground(roundBg("#1B2130", 6));
+        final EditText ej = new EditText(this);
+        ej.setHint("{\"value\":4}");
+        ej.setTextSize(11);
+        ej.setTextColor(Color.parseColor("#E8EDF6"));
+        ej.setHintTextColor(Color.parseColor("#5C6675"));
+        ej.setSingleLine(true);
+        ej.setBackground(roundBg("#1B2130", 6));
+        cr.addView(ea, new LinearLayout.LayoutParams(0, dip(32), 1f));
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(0, dip(32), 1.3f);
+        elp.leftMargin = dip(4);
+        cr.addView(ej, elp);
+        cr.addView(btn("执行", v -> {
+            String act = ea.getText().toString().trim();
+            if (act.isEmpty()) { tip("先填动作名"); return; }
+            JSONObject arg = new JSONObject();
+            try {
+                String js = ej.getText().toString().trim();
+                if (!js.isEmpty()) arg = new JSONObject(js);
+            } catch (Exception e) {
+                tip("参数不是 JSON");
+                return;
+            }
+            try {
+                tip(call(act, arg));
+            } catch (Exception e) {
+                tip("失败：" + e.getMessage());
+            }
+            refreshDebug();
+        }));
+        wrap.addView(cr);
+        return wrap;
+    }
+
+    /* ==================== 小部件 ==================== */
+
+    private TextView section(String s) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextColor(Color.parseColor("#F2B429"));
+        t.setTextSize(11.5f);
+        t.setPadding(0, dip(9), 0, dip(3));
+        return t;
+    }
+
+    private TextView miniLabel(String s) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextColor(Color.parseColor("#7C879B"));
+        t.setTextSize(10.5f);
+        t.setPadding(0, dip(8), 0, dip(3));
+        return t;
+    }
+
+    private SeekBar addSlider(LinearLayout parent, int max) {
+        SeekBar sb = new SeekBar(this);
+        sb.setMax(max);
+        parent.addView(sb, new LinearLayout.LayoutParams(-1, dip(34)));
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
+                if (fromUser) onSliderChanged();
+            }
+            public void onStartTrackingTouch(SeekBar s) { }
+            public void onStopTrackingTouch(SeekBar s) { }
+        });
+        return sb;
+    }
+
+    private TextView sliderLabel(LinearLayout parent) {
+        TextView t = new TextView(this);
+        t.setTextColor(Color.parseColor("#8FA0B8"));
+        t.setTextSize(11.5f);
+        t.setPadding(0, 0, 0, dip(4));
+        parent.addView(t);
+        return t;
+    }
+
+    /** 滑块 → 数值（唯一换算处，UI 与引擎不会跑偏） */
+    private void onSliderChanged() {
+        sizeSp = 20f + sbSize.getProgress();
+        lhVal = 1.1f + sbLh.getProgress() / 10f;
+        ayVal = 10f + sbAy.getProgress();
+        axVal = 5f + sbAx.getProgress();
+
+        lbSize.setText(String.format("%.0f sp", sizeSp));
+        lbLh.setText(String.format("%.1f 倍", lhVal));
+        lbAy.setText(String.format("%.0f%%", ayVal));
+        lbAx.setText(String.format("%.0f%%", axVal));
+
+        tv.setTextSizeSp(sizeSp);
+        tv.setLineSpacing(lhVal);
+        tv.setAnchor(axVal / 100f, ayVal / 100f);
+
+        sp.edit().putFloat("size", sizeSp).putFloat("lh", lhVal)
+                .putFloat("ay", ayVal).putFloat("ax", axVal).apply();
+    }
+
+    private Button btn(String text, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(13f);
+        b.setTextColor(Color.parseColor("#E8EDF6"));
+        b.setPadding(dip(10), 0, dip(10), 0);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(dip(34));
+        b.setBackground(roundBg("#232936", 8));
+        b.setStateListAnimator(null);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dip(34));
+        lp.rightMargin = dip(6);
+        b.setLayoutParams(lp);
+        if (l != null) b.setOnClickListener(l);
+        return b;
+    }
+
+    private GradientDrawable roundBg(String color, int radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(Color.parseColor(color));
+        g.setCornerRadius(dip(radiusDp));
+        return g;
+    }
+
+    private int dip(float v) {
+        return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v,
+                getResources().getDisplayMetrics());
+    }
+
+    private void setBtnActive(Button b, boolean on) {
+        if (b == null) return;
+        b.setBackground(roundBg(on ? "#2F6FED" : "#232936", 8));
+        b.setTextColor(on ? Color.WHITE : Color.parseColor("#E8EDF6"));
+    }
+
+    private void paintModeButtons() {
+        setBtnActive(btnAuto, MODE_AUTO.equals(mode));
+        setBtnActive(btnOnline, MODE_ONLINE.equals(mode));
+        setBtnActive(btnOffline, MODE_OFFLINE.equals(mode));
+        btnAuto.setText(MODE_AUTO.equals(mode) ? "⏸ 自动" : "▶ 自动");
+        btnOnline.setText(MODE_ONLINE.equals(mode) ? "⏹ 在线" : "🎤 在线");
+        btnOffline.setText(MODE_OFFLINE.equals(mode) ? "⏹ 离线" : "🎧 离线");
+    }
+
+    private void paintStatus(float frac, int line, int lineCount) {
+        String m = modeLabel();
+        StringBuilder sb = new StringBuilder();
+        sb.append(m).append(" · ").append(Math.round(frac * 100)).append('%');
+        if (lineCount > 0) sb.append("  (").append(line + 1).append('/').append(lineCount).append(" 行)");
+        if (lastAsr.length() > 0 && (MODE_ONLINE.equals(mode) || MODE_OFFLINE.equals(mode))) {
+            String s = lastAsr.length() > 16 ? lastAsr.substring(lastAsr.length() - 16) : lastAsr;
+            sb.append("  「").append(s).append("」");
+        }
+        status.setText(sb.toString());
+    }
+
+    private String modeLabel() {
+        switch (mode) {
+            case MODE_AUTO: return "自动滚动";
+            case MODE_ONLINE: return "在线跟读";
+            case MODE_OFFLINE: return "离线跟读";
+            default: return "待机";
+        }
+    }
+
+    private void togglePage(String p) {
+        if ("settings".equals(p)) {
+            page = panel.getVisibility() == View.VISIBLE ? "main" : "settings";
+            panel.setVisibility(panel.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+        } else if ("debug".equals(p)) {
+            boolean open = debugPanel.getVisibility() != View.VISIBLE;
+            page = open ? "debug" : "main";
+            debugPanel.setVisibility(open ? View.VISIBLE : View.GONE);
+            panel.setVisibility(View.GONE);
+            if (open) refreshDebug();
+        } else if ("close".equals(p)) {
+            page = "main";
+            panel.setVisibility(View.GONE);
+            debugPanel.setVisibility(View.GONE);
+        }
+        Logger.i("ui", "page=" + page);
+    }
+
+    private void onAboutClick() {
+        long now = System.currentTimeMillis();
+        if (now - aboutFirstHit > 3000) { aboutHits = 0; aboutFirstHit = now; }
+        aboutHits++;
+        if (aboutHits >= 5) {
+            aboutHits = 0;
+            togglePage("debug");
+            Logger.i("ui", "about x5 -> debug");
+        } else if (aboutHits >= 3) {
+            tip("再点 " + (5 - aboutHits) + " 次进入调试");
+        }
+    }
+
+    /* ==================== 讲稿 ==================== */
+
+    private void loadDemo() {
+        try {
+            InputStream in = getAssets().open("demo.docx");
+            String text = ScriptParser.textFromDocx(in);
+            in.close();
+            setScript(text, "已载入演示稿");
+        } catch (Exception e) {
+            Logger.e("doc", "演示稿载入失败", e);
+            setScript("请点「📂 打开」选择 docx / txt，或「📋 粘贴」输入讲稿。", "空讲稿");
+        }
+    }
+
+    private void setScript(String text, String note) {
+        ScriptParser.Doc d = ScriptParser.build(text);
+        tv.setDoc(d);
+        matcher = new Matcher(d);
+        matcher.reset(0);
+        mode = MODE_IDLE;
+        lastAsr = "";
+        paintModeButtons();
+        paintStatus(0, 0, d.lines.size());
+        Logger.i("doc", note + " lines=" + d.lines.size() + " chars=" + text.length()
+                + " toks=" + d.toks.size());
+        tip(note + " " + d.lines.size() + " 行");
+    }
+
+    private void openFile() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "text/plain", "application/octet-stream"});
+        try {
+            startActivityForResult(i, REQ_FILE);
+            Logger.i("doc", "open picker");
+        } catch (Exception e) {
+            Logger.e("doc", "没有文件选择器", e);
+            tip("找不到文件选择器");
+        }
+    }
+
+    private void pasteDialog() {
+        final EditText et = new EditText(this);
+        et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        et.setMinLines(10);
+        et.setGravity(Gravity.TOP);
+        et.setTextColor(Color.parseColor("#E8EDF6"));
+        new AlertDialog.Builder(this)
+                .setTitle("粘贴讲稿")
+                .setView(et)
+                .setPositiveButton("载入", (d, w) -> {
+                    String t = et.getText() == null ? "" : et.getText().toString();
+                    if (t.trim().isEmpty()) { tip("内容为空"); return; }
+                    setScript(t, "已载入");
+                })
+                .setNegativeButton("取消", null)
+                .show();
+        Logger.i("ui", "paste dialog");
+    }
+
+    /* ==================== 模式 ==================== */
+
+    /** 三模式统一入口：切换前把另一个引擎彻底停掉，麦克风不抢占 */
+    private void setMode(String m) {
+        Logger.i("mode", mode + " -> " + m);
+        if (MODE_AUTO.equals(m)) {
+            stopEngines();
+            if (tv.charCount() == 0) { tip("还没有讲稿"); return; }
+            tv.startAuto();
+        } else if (MODE_ONLINE.equals(m)) {
+            stopEngines();
+            if (tv.charCount() == 0) { tip("还没有讲稿"); return; }
+            if (!OnlineAsrEngine.available(this)) {
+                tip("本机没有在线识别");
+                m = MODE_IDLE;
+            } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+                pendingMode = MODE_ONLINE;
+                return;
+            } else {
+                startOnline();
+            }
+        } else if (MODE_OFFLINE.equals(m)) {
+            stopEngines();
+            if (tv.charCount() == 0) { tip("还没有讲稿"); return; }
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+                pendingMode = MODE_OFFLINE;
+                return;
+            }
+            if (!startOffline()) m = MODE_IDLE;
+        } else {
+            stopEngines();
+            m = MODE_IDLE;
+        }
+        mode = m;
+        lastAsr = "";
+        paintModeButtons();
+        int n = tv.charCount();
+        paintStatus(n == 0 ? 0 : tv.posChar() / Math.max(1, n - 1),
+                Math.max(0, activeLineOf()), tv.getDoc().lines.size());
+    }
+
+    private String pendingMode = MODE_IDLE;
+
+    private void startOnline() {
+        tv.startVoice();
+        syncMatcher();
+        online = new OnlineAsrEngine();
+        online.start(this, new OnlineAsrEngine.Callback() {
+            @Override public void onStatus(String s) {
+                Logger.d("online", s);
+            }
+            @Override public void onPartial(String text) { feed(text); }
+            @Override public void onFinal(String text) { feed(text); }
+            @Override public void onError(String msg) {
+                Logger.e("online", "fail: " + msg);
+                tip("在线识别不可用，改用离线");
+                stopEngines();
+                mode = MODE_IDLE;
+                paintModeButtons();
+            }
+        });
+    }
+
+    /** @return 是否真的开始识别（模型未就绪时先解压，返回 false） */
+    private boolean startOffline() {
+        if (!VoskEngine.ready(this)) {
+            tip("首次准备语音模型…");
+            setMode(MODE_IDLE);
+            new Thread(() -> {
+                try {
+                    VoskEngine.extract(MainActivity.this);
+                    Logger.i("vosk", "model extracted");
+                } catch (final Exception e) {
+                    Logger.e("vosk", "extract fail", e);
+                    runOnUiThread(() -> tip("模型解压失败"));
+                    return;
+                }
+                runOnUiThread(() -> {
+                    tip("模型就绪");
+                    setMode(MODE_OFFLINE);
+                });
+            }, "extract").start();
+            return false;
+        }
+        tv.startVoice();
+        syncMatcher();
+        vosk = new VoskEngine();
+        vosk.start(this, new VoskEngine.Callback() {
+            @Override public void onStatus(String s) {
+                Logger.d("vosk", s);
+            }
+            @Override public void onPartial(String text) { feed(text); }
+            @Override public void onFinal(String text) { feed(text); }
+            @Override public void onError(String msg) {
+                Logger.e("vosk", "fail: " + msg);
+                tip("离线识别中断");
+                stopEngines();
+                mode = MODE_IDLE;
+                paintModeButtons();
+            }
+        });
+        return true;
+    }
+
+    /** 识别文本 → 词元位置；只前进，避免抖动拉回 */
+    private void feed(String asrText) {
+        if (matcher == null || asrText == null || asrText.isEmpty()) return;
+        int c = matcher.feed(asrText);
+        if (c >= 0) tv.setVoiceTarget(c);
+        lastAsr = asrText;
+        Logger.v("asr", asrText + " -> " + c);
+    }
+
+    private void stopEngines() {
+        if (online != null) { online.close(); online = null; }
+        if (vosk != null) { vosk.close(); vosk = null; }
+        if (tv.isAuto()) tv.stopAuto();
+        if (tv.isVoice()) tv.stopVoice();
+    }
+
+    /** 位置被手动改变后，让识别游标跟上，免得把读者拉回旧位置 */
+    private void syncMatcher() {
+        if (matcher != null) matcher.reset((int) tv.posChar());
+    }
+
+    /* ==================== 按键（翻页器 / 蓝牙键盘） ==================== */
+
+    @Override
+    public boolean onKeyDown(int code, KeyEvent e) {
+        if (key(code)) return true;
+        return super.onKeyDown(code, e);
+    }
+
+    /** 按键分发（调试页的测试按键走同一条路径） */
+    @Override
+    public boolean key(int code) {
+        if (code == KeyEvent.KEYCODE_BACK && debugPanel.getVisibility() == View.VISIBLE) {
+            togglePage("close");
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_SPACE) {
+            togglePlay();
+            return true;
+        }
+        for (PadConfig.Bind b : pad) {
+            if (b.keyCode != code) continue;
+            if (!b.enabled) {
+                Logger.i("pad", b.id + " disabled, ignore " + code);
+                return false;
+            }
+            return runAction(b.action, b.id);
+        }
+        return false;
+    }
+
+    private boolean runAction(String action, String from) {
+        Logger.i("pad", from + " -> " + action);
+        switch (action) {
+            case "seekFwd":
+                tv.seekBy(12);
+                syncMatcher();
+                return true;
+            case "seekBack":
+                tv.seekBy(-12);
+                syncMatcher();
+                return true;
+            case "speedUp":
+                setCps(Math.min(7f, Math.round((tv.getCps() + 0.1f) * 10) / 10f));
+                return true;
+            case "speedDown":
+                setCps(Math.max(2f, Math.round((tv.getCps() - 0.1f) * 10) / 10f));
+                return true;
+            case "togglePlay":
+                togglePlay();
+                return true;
+            case "modeToggle":
+                setMode(MODE_AUTO.equals(mode) ? MODE_OFFLINE : MODE_AUTO);
+                return true;
+            case "auto":
+                setMode(MODE_AUTO);
+                return true;
+            case "follow":
+                setMode(MODE_OFFLINE);
+                return true;
+            case "none":
+            default:
+                return false;
+        }
+    }
+
+    private void togglePlay() {
+        if (MODE_AUTO.equals(mode)) {
+            setMode(MODE_IDLE);
+        } else if (MODE_IDLE.equals(mode)) {
+            setMode(MODE_AUTO);
+        } else {
+            // 跟读中按「开始/暂停」→ 暂停跟读回待机
+            setMode(MODE_IDLE);
+        }
+    }
+
+    private void setCps(float v) {
+        v = Math.max(2f, Math.min(7f, v));
+        tv.setCps(v);
+        if (sbSpeed != null) sbSpeed.setProgress(Math.round((v - 2f) / 5f * 50f));
+        if (etCps != null && !etCps.hasFocus()) etCps.setText(String.format("%.1f", v));
+        save("cps", v);
+    }
+
+    private void commitCpsInput() {
+        try {
+            float v = Float.parseFloat(etCps.getText().toString().trim());
+            setCps(v);
+            etCps.setText(String.format("%.1f", tv.getCps()));
+            if (Math.abs(v - tv.getCps()) > 0.001f) tip("速度范围 2–7");
+        } catch (Exception e) {
+            etCps.setText(String.format("%.1f", tv.getCps()));
+        }
+    }
+
+    /* ==================== 配置 ==================== */
+
+    private void applySettings() {
+        float cps = sp.getFloat("cps", 3f);
+        sizeSp = sp.getFloat("size", 32f);
+        lhVal = sp.getFloat("lh", 1.45f);
+        ayVal = sp.getFloat("ay", 42f);
+        axVal = sp.getFloat("ax", 18f);
+        fontIdx = Math.max(0, Math.min(FONT_NAMES.length - 1, sp.getInt("font", 0)));
+        boolean hl = sp.getBoolean("hl", true);
+
+        sbSpeed.setProgress(Math.round((Math.max(2f, Math.min(7f, cps)) - 2f) / 5f * 50f));
+        sbSize.setProgress(Math.round(sizeSp - 20f));
+        sbLh.setProgress(Math.round((lhVal - 1.1f) * 10f));
+        sbAy.setProgress(Math.round(ayVal - 10f));
+        sbAx.setProgress(Math.round(axVal - 5f));
+        spFont.setSelection(fontIdx);
+        cbHl.setChecked(hl);
+
+        tv.setCps(cps);
+        tv.setHighlight(hl);
+        tv.setTypeface(Typeface.create(FONT_FACES[fontIdx], Typeface.NORMAL));
+        etCps.setText(String.format("%.1f", cps));
+        onSliderChanged();
+    }
+
+    private void save(String k, float v) { sp.edit().putFloat(k, v).apply(); }
+
+    private void saveBool(String k, boolean v) { sp.edit().putBoolean(k, v).apply(); }
+
+    private void savePad() { sp.edit().putString("pad", PadConfig.toJson(pad)).apply(); }
+
+    private void pickAction(final PadConfig.Bind bind, final Button target) {
+        new AlertDialog.Builder(this)
+                .setTitle(bind.keyName + " 的动作")
+                .setSingleChoiceItems(PadConfig.ACTION_LABELS, PadConfig.indexOf(bind.action),
+                        (d, which) -> {
+                            bind.action = PadConfig.ACTION_KEYS[which];
+                            target.setText(PadConfig.labelOf(bind.action));
+                            savePad();
+                            Logger.i("pad", bind.id + " action=" + bind.action);
+                            d.dismiss();
+                        })
+                .show();
+    }
+
+    private JSONObject config() throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("app", "teleprompter-native");
+        o.put("version", 2);
+        o.put("cps", tv.getCps());
+        o.put("size", sizeSp);
+        o.put("lineHeight", lhVal);
+        o.put("anchorY", ayVal);
+        o.put("anchorX", axVal);
+        o.put("font", fontIdx);
+        o.put("highlight", cbHl.isChecked());
+        o.put("pad", new JSONArray(PadConfig.toJson(pad)));
+        return o;
+    }
+
+    private void exportConfig() {
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("application/json");
+        i.putExtra(Intent.EXTRA_TITLE, "提词器配置.json");
+        try {
+            startActivityForResult(i, REQ_EXPORT);
+            Logger.i("cfg", "export picker");
+        } catch (Exception e) {
+            Logger.e("cfg", "export fail", e);
+            tip("无法导出");
+        }
+    }
+
+    private void importConfig() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        try {
+            startActivityForResult(i, REQ_IMPORT);
+            Logger.i("cfg", "import picker");
+        } catch (Exception e) {
+            Logger.e("cfg", "import fail", e);
+            tip("无法导入");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (res != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        try {
+            if (req == REQ_FILE) {
+                InputStream in = getContentResolver().openInputStream(uri);
+                String name = String.valueOf(uri.getLastPathSegment()).toLowerCase();
+                String text = name.endsWith(".txt")
+                        ? ScriptParser.textFromTxt(in)
+                        : ScriptParser.textFromDocx(in);
+                in.close();
+                if (text.trim().isEmpty()) { tip("没读到文字"); return; }
+                setScript(text, "已载入");
+            } else if (req == REQ_EXPORT) {
+                OutputStream out = getContentResolver().openOutputStream(uri);
+                out.write(config().toString(2).getBytes("UTF-8"));
+                out.close();
+                tip("配置已导出");
+            } else if (req == REQ_IMPORT) {
+                InputStream in = getContentResolver().openInputStream(uri);
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                in.close();
+                JSONObject o = new JSONObject(new String(bos.toByteArray(), "UTF-8"));
+                if (o.has("cps")) sbSpeed.setProgress(Math.round(((float) o.getDouble("cps") - 2f) / 5f * 50f));
+                if (o.has("size")) sbSize.setProgress(Math.round((float) o.getDouble("size")) - 20);
+                if (o.has("lineHeight")) sbLh.setProgress(Math.round(((float) o.getDouble("lineHeight") - 1.1f) * 10));
+                if (o.has("anchorY")) sbAy.setProgress(Math.round((float) o.getDouble("anchorY")) - 10);
+                if (o.has("anchorX")) sbAx.setProgress(Math.round((float) o.getDouble("anchorX")) - 5);
+                if (o.has("font")) spFont.setSelection(Math.max(0, Math.min(FONT_NAMES.length - 1, o.getInt("font"))));
+                if (o.has("highlight")) cbHl.setChecked(o.getBoolean("highlight"));
+                if (o.has("pad")) {
+                    pad = PadConfig.fromJson(o.getJSONArray("pad").toString());
+                    savePad();
+                }
+                if (o.has("cps")) tv.setCps((float) o.getDouble("cps"));
+                etCps.setText(String.format("%.1f", tv.getCps()));
+                onSliderChanged();
+                tip("配置已导入");
+            }
+        } catch (Exception e) {
+            Logger.e("cfg", "activity result fail", e);
+            tip("操作失败");
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int req, String[] p, int[] r) {
+        if (req == REQ_MIC) {
+            if (r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED) {
+                String m = pendingMode;
+                pendingMode = MODE_IDLE;
+                setMode(m);
+            } else {
+                Logger.w("mic", "permission denied");
+                tip("麦克风未授权");
+            }
+        } else super.onRequestPermissionsResult(req, p, r);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        Logger.i("life", "pause mode=" + mode);
+        stopEngines();
+        mode = MODE_IDLE;
+        paintModeButtons();
+    }
+
+    @Override
+    protected void onDestroy() {
+        stopEngines();
+        Logger.i("life", "destroy");
+        super.onDestroy();
+    }
+
+    /* ==================== 提示（唯一出口） ==================== */
+
+    private void tip(String s) {
+        Logger.i("tip", s);
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
+    private void copy(String text, String note) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("teleprompter", text));
+        tip(note);
+    }
+
+    /* ==================== 调试通道（DebugApi.Host） ==================== */
+
+    private void refreshDebug() {
+        tvState.setText(DebugApi.stateText(this));
+        tvLog.setText(Logger.tail(200));
+    }
+
+    @Override
+    public JSONObject state() throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("mode", mode);
+        o.put("page", page);
+        o.put("posChar", Math.round(tv.posChar() * 10) / 10.0);
+        o.put("charCount", tv.charCount());
+        o.put("progress", tv.charCount() == 0 ? 0
+                : Math.round(tv.posChar() / Math.max(1, tv.charCount() - 1) * 1000) / 1000.0);
+        o.put("lines", tv.getDoc().lines.size());
+        o.put("tokens", tv.getDoc().toks.size());
+        o.put("activeLine", activeLineOf());
+        o.put("cps", tv.getCps());
+        o.put("sizeSp", sizeSp);
+        o.put("lineSpacing", lhVal);
+        o.put("anchorX", axVal);
+        o.put("anchorY", ayVal);
+        o.put("font", FONT_NAMES[fontIdx]);
+        o.put("highlight", cbHl.isChecked());
+        o.put("onlineAvailable", OnlineAsrEngine.available(this));
+        o.put("onlineRunning", online != null);
+        o.put("voskReady", VoskEngine.ready(this));
+        o.put("voskRunning", vosk != null);
+        o.put("micGranted", checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED);
+        o.put("lastAsr", lastAsr);
+        o.put("logCount", Logger.count());
+
+        JSONArray pa = new JSONArray();
+        for (PadConfig.Bind b : pad) {
+            JSONObject j = new JSONObject();
+            j.put("id", b.id);
+            j.put("key", b.keyName);
+            j.put("keyCode", b.keyCode);
+            j.put("action", b.action);
+            j.put("enabled", b.enabled);
+            pa.put(j);
+        }
+        o.put("pad", pa);
+        return o;
+    }
+
+    private int activeLineOf() {
+        try {
+            return ScriptParser.lineOfChar(tv.getDoc(), (int) Math.floor(tv.posChar()));
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    @Override
+    public String[] actionList() {
+        return new String[]{
+                "state", "auto", "online", "offline", "stop",
+                "seekFwd", "seekBack", "speedUp", "speedDown",
+                "togglePlay", "modeToggle", "jump10", "jump90",
+                "settings", "close", "logtest"
+        };
+    }
+
+    @Override
+    public void page(String page) {
+        switch (page) {
+            case "file": openFile(); break;
+            case "paste": pasteDialog(); break;
+            case "export": exportConfig(); break;
+            case "import": importConfig(); break;
+            default: togglePage(page);
+        }
+    }
+
+    @Override
+    public String call(String action, JSONObject args) throws Exception {
+        JSONObject a = args == null ? new JSONObject() : args;
+        switch (action) {
+            case "state":
+                return "pos=" + Math.round(tv.posChar()) + "/" + tv.charCount()
+                        + " mode=" + mode + " cps=" + tv.getCps();
+            case "auto":
+                setMode(MODE_AUTO);
+                return "自动滚动";
+            case "online":
+                setMode(MODE_ONLINE);
+                return "在线跟读" + (MODE_ONLINE.equals(mode) ? "" : "未启动");
+            case "offline":
+                setMode(MODE_OFFLINE);
+                return "离线跟读" + (MODE_OFFLINE.equals(mode) ? "" : "未启动");
+            case "stop":
+                setMode(MODE_IDLE);
+                return "待机";
+            case "seekFwd":
+                tv.seekBy(a.optInt("chars", 12));
+                syncMatcher();
+                return "快进 " + a.optInt("chars", 12);
+            case "seekBack":
+                tv.seekBy(-a.optInt("chars", 12));
+                syncMatcher();
+                return "快退 " + a.optInt("chars", 12);
+            case "speedUp":
+                setCps(tv.getCps() + 0.1f);
+                return String.format("%.1f 字/秒", tv.getCps());
+            case "speedDown":
+                setCps(tv.getCps() - 0.1f);
+                return String.format("%.1f 字/秒", tv.getCps());
+            case "togglePlay":
+                togglePlay();
+                return "模式 " + mode;
+            case "modeToggle":
+                setMode(MODE_AUTO.equals(mode) ? MODE_OFFLINE : MODE_AUTO);
+                return "模式 " + mode;
+            case "setCps":
+                setCps((float) a.optDouble("value", tv.getCps()));
+                return String.format("%.1f 字/秒", tv.getCps());
+            case "setSize":
+                sbSize.setProgress(Math.round((float) a.optDouble("value", sizeSp)) - 20);
+                onSliderChanged();
+                return String.format("%.0f sp", sizeSp);
+            case "setLine":
+                sbLh.setProgress(Math.round(((float) a.optDouble("value", lhVal) - 1.1f) * 10));
+                onSliderChanged();
+                return String.format("%.1f 倍", lhVal);
+            case "setAnchor":
+                sbAx.setProgress(Math.round((float) a.optDouble("x", axVal)) - 5);
+                sbAy.setProgress(Math.round((float) a.optDouble("y", ayVal)) - 10);
+                onSliderChanged();
+                return String.format("x=%.0f%% y=%.0f%%", axVal, ayVal);
+            case "font":
+                int fi = Math.max(0, Math.min(FONT_NAMES.length - 1, a.optInt("value", fontIdx)));
+                spFont.setSelection(fi);
+                return "字体 " + FONT_NAMES[fi];
+            case "highlight":
+                cbHl.setChecked(a.optBoolean("value", true));
+                return "高亮 " + cbHl.isChecked();
+            case "jump":
+                tv.jumpToChar(a.optInt("char", 0));
+                syncMatcher();
+                return "跳到 " + a.optInt("char", 0);
+            case "jump10":
+                tv.seekToRatio(0.1f);
+                syncMatcher();
+                return "10%";
+            case "jump90":
+                tv.seekToRatio(0.9f);
+                syncMatcher();
+                return "90%";
+            case "bind":
+                for (PadConfig.Bind b : pad) {
+                    if (b.id.equals(a.optString("id"))) {
+                        b.action = a.optString("action", b.action);
+                        savePad();
+                        return b.id + "=" + b.action;
+                    }
+                }
+                throw new Exception("没有这个键 id");
+            case "page":
+                page(a.optString("name", "settings"));
+                return "页面 " + page;
+            case "tip":
+                tip(a.optString("text", "测试提示"));
+                return "已提示";
+            case "settings":
+                togglePage("settings");
+                return "设置面板 " + (panel.getVisibility() == View.VISIBLE ? "开" : "关");
+            case "close":
+                togglePage("close");
+                return "已关闭面板";
+            case "logtest":
+                Logger.i("debug", "logtest " + tstamp());
+                return "已写日志";
+            default:
+                throw new Exception("未知动作 " + action);
+        }
+    }
+
+    private String tstamp() {
+        return new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+                .format(new java.util.Date());
+    }
+
+    /** 版本号只从清单读取，界面文字不会和 versionName 不同步 */
+    private String verName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "?";
+        }
+    }
+}

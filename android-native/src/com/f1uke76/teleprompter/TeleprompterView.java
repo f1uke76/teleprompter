@@ -1,0 +1,461 @@
+package com.f1uke76.teleprompter;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.os.Build;
+import android.view.Choreographer;
+import android.view.MotionEvent;
+import android.view.View;
+
+/**
+ * 提词器核心视图：原生绘制「每句一行 + 行内连续左滑 + 纵向平滑上移」。
+ *
+ * 位置模型：posChar 是「浮点字符下标」，所有模式（自动滚动 / 语音跟读 / 快进滑行）
+ * 都只改这一个量，渲染从它派生 —— 所以三种方式观感完全一致，不会一格一格跳。
+ */
+public class TeleprompterView extends View implements Choreographer.FrameCallback {
+
+    public interface Listener {
+        void onTick(float frac, int line, int lineCount);   // 进度
+        void onAutoEnd();
+    }
+
+    private ScriptParser.Doc doc = new ScriptParser.Doc();
+
+    private final Paint pText = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pHl = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pNext = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pBar = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF rTmp = new RectF();
+
+    private float textSizePx;
+    private float lineSpacing = 1.45f;
+    private float anchorXRatio = 0.18f;
+    private float anchorYRatio = 0.42f;
+    private boolean highlightOn = true;
+    private Typeface typeface = Typeface.create("sans-serif", Typeface.NORMAL);
+
+    /* —— 运行状态 —— */
+    private float posChar = 0f;
+    private float desiredChar = 0f;
+    private float scrollPos = 0f;
+    private int activeLine, activeTok = -1;
+    private boolean autoScroll, voiceOn;
+    private float cps = 3.0f;
+    private long lastFrameNs;
+    private boolean looping;
+
+    private Seek seek;                     // 快进/快退滑行
+    private Listener listener;
+    private float lastReported = -1;
+
+    private static class Seek {
+        float from, to;
+        long t0;
+        long dur;
+        boolean done;
+    }
+
+    public TeleprompterView(Context c) {
+        super(c);
+        textSizePx = sp(32);
+        setBackgroundColor(Color.parseColor("#0E1117"));
+        pText.setColor(Color.parseColor("#E8EDF6"));
+        pText.setTypeface(typeface);
+        pText.setTextSize(textSizePx);
+        pHl.setColor(Color.parseColor("#66F2B429"));
+        pNext.setColor(Color.parseColor("#2A8AA9FF"));
+        pBar.setColor(Color.parseColor("#FFF2B429"));
+        setKeepScreenOn(true);
+    }
+
+    private float sp(float v) { return v * getResources().getDisplayMetrics().scaledDensity; }
+
+    /* ================= 对外 API ================= */
+
+    public void setListener(Listener l) { listener = l; }
+
+    public void setDoc(ScriptParser.Doc d) {
+        doc = d == null ? new ScriptParser.Doc() : d;
+        posChar = 0; desiredChar = 0; scrollPos = 0; activeLine = 0; activeTok = -1;
+        seek = null; autoScroll = false; voiceOn = false;
+        relayout();
+        updateActive();          // 初始化当前行/当前词元（否则高亮不会出现）
+        invalidate();
+        report(true);
+    }
+
+    public ScriptParser.Doc getDoc() { return doc; }
+
+    public void relayout() {
+        pText.setTypeface(typeface);
+        pText.setTextSize(textSizePx);
+        float aX = anchorXpx();
+        for (ScriptParser.Line ln : doc.lines) {
+            int len = ln.e - ln.s;
+            ln.cx = new float[len + 1];
+            float acc = 0;
+            for (int k = 0; k < len; k++) {
+                ln.cx[k] = acc;
+                acc += pText.measureText(doc.text, ln.s + k, ln.s + k + 1);
+            }
+            ln.cx[len] = acc;
+            ln.w = acc;
+            ln.tx = aX;                 // 未读到的行：行首对齐锚点
+        }
+        invalidate();
+    }
+
+    public void setTextSizeSp(float v) {
+        textSizePx = sp(v);
+        pText.setTextSize(textSizePx);
+        relayout();
+    }
+
+    public void setLineSpacing(float v) { lineSpacing = v; invalidate(); }
+
+    public void setAnchor(float xRatio, float yRatio) {
+        anchorXRatio = clamp(xRatio, 0.05f, 0.6f);
+        anchorYRatio = clamp(yRatio, 0.1f, 0.85f);
+        relayout();
+    }
+
+    public void setHighlight(boolean on) { highlightOn = on; invalidate(); }
+
+    public void setCps(float v) { cps = clamp(v, 0.5f, 20f); }
+
+    public float getCps() { return cps; }
+
+    public void setTypeface(Typeface tf) { typeface = tf; relayout(); }
+
+    public boolean isAuto() { return autoScroll; }
+
+    public boolean isVoice() { return voiceOn; }
+
+    public float posChar() { return posChar; }
+
+    public int charCount() { return doc.text.length(); }
+
+    /* ---- 自动滚动 ---- */
+    public void startAuto() {
+        if (doc.text.isEmpty()) return;
+        if (posChar >= doc.text.length() - 1) posChar = 0;
+        desiredChar = posChar;
+        autoScroll = true;
+        voiceOn = false;
+        seek = null;
+        ensureLoop();
+    }
+
+    public void stopAuto() { autoScroll = false; }
+
+    /* ---- 语音跟读 ---- */
+    public void startVoice() {
+        if (doc.text.isEmpty()) return;
+        voiceOn = true;
+        autoScroll = false;
+        seek = null;
+        desiredChar = posChar;
+        ensureLoop();
+    }
+
+    public void stopVoice() { voiceOn = false; }
+
+    /** 识别结果 → 目标位置（字符下标）。跟读中画面会平滑追过去。 */
+    public void setVoiceTarget(int charIdx) {
+        if (!voiceOn || seek != null) return;
+        int n = doc.text.length();
+        if (charIdx < 0) return;
+        if (charIdx >= n) charIdx = n - 1;
+        if (charIdx > desiredChar) desiredChar = charIdx;   // 只前进，别被识别抖动拉回去
+    }
+
+    /* ---- 位置控制 ---- */
+    public void jumpToChar(int c) {
+        int n = doc.text.length();
+        if (n == 0) return;
+        c = Math.max(0, Math.min(n - 1, c));
+        posChar = c;
+        desiredChar = c;
+        seek = null;
+        updateActive();                 // 立刻把该行横向归位（不然停在行首）
+        scrollPos = targetScroll();
+        invalidate();
+        report(true);
+    }
+
+    /** 快进/快退：按字符滑过去（缓入缓出），三种模式下都能用 */
+    public void seekBy(int chars) {
+        int n = doc.text.length();
+        if (n == 0) return;
+        float to = clamp(posChar + chars, 0, n - 1);
+        float d = Math.abs(to - posChar);
+        if (d < 0.5f) return;
+        Seek s = new Seek();
+        s.from = posChar;
+        s.to = to;
+        s.t0 = System.currentTimeMillis();
+        s.dur = (long) Math.max(340, Math.min(1400, 340 + d * 16));
+        seek = s;
+        autoScroll = false;
+        if (voiceOn) desiredChar = to;
+        ensureLoop();
+    }
+
+    public void seekToRatio(float ratio) {
+        int c = (int) (clamp(ratio, 0, 1) * (doc.text.length() - 1));
+        jumpToChar(c);
+    }
+
+    /* ================= 循环 ================= */
+
+    private void ensureLoop() {
+        if (looping) return;
+        looping = true;
+        lastFrameNs = 0;
+        Choreographer.getInstance().postFrameCallback(this);
+    }
+
+    @Override
+    public void doFrame(long frameTimeNs) {
+        looping = false;
+        float dt = lastFrameNs == 0 ? 0.016f : (frameTimeNs - lastFrameNs) / 1e9f;
+        lastFrameNs = frameTimeNs;
+        if (dt > 0.1f) dt = 0.1f;
+
+        int n = doc.text.length();
+        boolean active = n > 0 && (autoScroll || voiceOn || seek != null);
+        if (active) {
+            if (seek != null) {
+                float t = (System.currentTimeMillis() - seek.t0) / (float) seek.dur;
+                if (t >= 1f) { t = 1f; seek.done = true; }
+                float e = t * t * (3 - 2 * t);          // smoothstep：两端速度为 0
+                posChar = seek.from + (seek.to - seek.from) * e;
+                if (seek.done) {
+                    posChar = seek.to;
+                    desiredChar = seek.to;
+                    seek = null;
+                }
+            } else if (autoScroll && n > 0) {
+                posChar += cps * dt;
+                if (posChar >= n - 1) {
+                    posChar = n - 1;
+                    autoScroll = false;
+                    if (listener != null) listener.onAutoEnd();
+                }
+                desiredChar = posChar;
+            } else if (voiceOn) {
+                float d = desiredChar - posChar;
+                if (d > 0.05f) {
+                    float k = 1f - (float) Math.exp(-dt / 0.18);   // 约 180ms 追上
+                    float step = d * k;
+                    float cap = 12f * dt;                          // 最多 12 字/秒，不瞬移
+                    if (step > cap) step = cap;
+                    posChar += step;
+                } else if (d < -0.5f) {
+                    posChar += d * 0.06f;                          // 落后修正（极少触发）
+                }
+            }
+            posChar = clamp(posChar, 0, Math.max(0, n - 1));
+
+            // 纵向平滑（一阶低通，约 90ms 到位，连续不跳行）
+            float target = targetScroll();
+            float a = Math.min(1f, dt / 0.09f);
+            scrollPos += (target - scrollPos) * a;
+
+            updateActive();
+            report(false);
+        }
+
+        invalidate();
+        if (autoScroll || voiceOn || seek != null) {
+            Choreographer.getInstance().postFrameCallback(this);
+        }
+    }
+
+    /** 每帧重算当前行、当前词元、各行的横向偏移 */
+    private void updateActive() {
+        if (doc.lines.isEmpty()) return;
+        int c = (int) Math.floor(posChar);
+        int li = ScriptParser.lineOfChar(doc, c);
+        activeLine = clampInt(li, 0, doc.lines.size() - 1);
+        ScriptParser.Line ln = doc.lines.get(activeLine);
+        float frac = fracInLine(ln);
+        ln.tx = anchorXpx() - xAt(ln, frac);
+        int ti = ScriptParser.tokenAtOrBefore(doc, c);
+        activeTok = ti;
+    }
+
+    private float fracInLine(ScriptParser.Line ln) {
+        int len = ln.e - ln.s;
+        if (len <= 0) return 0;
+        return clamp((posChar - ln.s) / len, 0, 1);
+    }
+
+    private float targetScroll() {
+        if (doc.lines.isEmpty()) return 0;
+        float lineH = lineHeight();
+        int c = (int) Math.floor(posChar);
+        int li = ScriptParser.lineOfChar(doc, c);
+        li = clampInt(li, 0, doc.lines.size() - 1);
+        float frac = fracInLine(doc.lines.get(li));
+        return li * lineH + frac * lineH;
+    }
+
+    /* ================= 绘制 ================= */
+
+    private float lineHeight() {
+        return pText.getFontSpacing() * lineSpacing;
+    }
+
+    private float anchorXpx() { return getWidth() * anchorXRatio; }
+
+    private float anchorYpx() { return getHeight() * anchorYRatio; }
+
+    /** 行内 frac（浮点字符位置，0..len）对应的 x（相对行首） */
+    private float xAt(ScriptParser.Line ln, float frac) {
+        int len = ln.e - ln.s;
+        if (len <= 0 || ln.cx == null) return 0;
+        float c = clamp(frac, 0, len);
+        int i = (int) Math.floor(c);
+        float f = c - i;
+        if (i >= len) { i = len - 1; f = 0; }
+        float a = (ln.cx[i] + ln.cx[i + 1]) * 0.5f;
+        int j = Math.min(i + 1, len - 1);
+        float b = (ln.cx[j] + ln.cx[j + 1]) * 0.5f;
+        return a + (b - a) * f;
+    }
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+        super.onDraw(canvas);
+        if (doc.lines.isEmpty() || doc.text.isEmpty()) {
+            pText.setColor(Color.parseColor("#8892A6"));
+            canvas.drawText("点上面「打开」选 docx/txt，或「粘贴」输入讲稿", 40,
+                    getHeight() * 0.42f, pText);
+            pText.setColor(Color.parseColor("#E8EDF6"));
+            return;
+        }
+        if ((activeTok < 0 && !doc.toks.isEmpty()) || activeLine < 0 || activeLine >= doc.lines.size()) updateActive();
+
+        float lineH = lineHeight();
+        float baseY = anchorYpx();
+        float asc = pText.ascent(), desc = pText.descent();
+        int first = Math.max(0, (int) ((scrollPos - baseY - lineH) / lineH));
+        int last = Math.min(doc.lines.size() - 1, (int) ((scrollPos + getHeight() - baseY) / lineH) + 1);
+        if (first < 0) first = 0;
+
+        for (int i = first; i <= last; i++) {
+            ScriptParser.Line ln = doc.lines.get(i);
+            float cy = baseY + i * lineH - scrollPos;
+            if (cy < -lineH * 2 || cy > getHeight() + lineH * 2) continue;
+            float baseline = cy - (asc + desc) * 0.5f;
+            float x = ln.tx;
+
+            boolean isActive = (i == activeLine);
+            // 当前词高亮（同网页版：底色块 + 亮字）
+            if (highlightOn && isActive && activeTok >= 0 && activeTok < doc.toks.size()) {
+                ScriptParser.Token t = doc.toks.get(activeTok);
+                if (t.line == i) {
+                    int a = t.s - ln.s, b = t.e - ln.s;
+                    if (a >= 0 && b <= ln.e - ln.s && ln.cx != null) {
+                        float x1 = x + ln.cx[a], x2 = x + ln.cx[b];
+                        float pad = textSizePx * 0.08f;
+                        rTmp.set(x1 - pad, cy - lineH * 0.5f + 2, x2 + pad, cy + lineH * 0.5f - 2);
+                        canvas.drawRoundRect(rTmp, textSizePx * 0.16f, textSizePx * 0.16f, pHl);
+                        // 下沿色条：暗色背景上比纯底色更好认
+                        canvas.drawRect(x1 - pad * 0.5f, rTmp.bottom - textSizePx * 0.10f,
+                                x2 + pad * 0.5f, rTmp.bottom, pBar);
+                    }
+                }
+            }
+
+            pText.setColor(isActive ? Color.parseColor("#FFFFFF") : Color.parseColor("#7C879B"));
+            canvas.drawText(doc.text, ln.s, ln.e, x, baseline, pText);
+
+            // 行末渐隐，提示后面还有内容
+            if (isActive) {
+                pText.setColor(Color.parseColor("#0E1117"));
+            }
+        }
+        pText.setColor(Color.parseColor("#E8EDF6"));
+    }
+
+    /* ================= 触摸 ================= */
+
+    private long downT;
+    private float downX, downY;
+
+    @Override
+    public boolean onTouchEvent(MotionEvent e) {
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                downT = System.currentTimeMillis();
+                downX = e.getX(); downY = e.getY();
+                return true;
+            case MotionEvent.ACTION_UP: {
+                float dx = Math.abs(e.getX() - downX), dy = Math.abs(e.getY() - downY);
+                if (dx < 20 && dy < 20 && System.currentTimeMillis() - downT < 400) {
+                    int c = charAtPoint(e.getX(), e.getY());
+                    if (c >= 0) {
+                        jumpToChar(c);
+                        return true;
+                    }
+                }
+                performClick();
+                return true;
+            }
+        }
+        return super.onTouchEvent(e);
+    }
+
+    @Override
+    public boolean performClick() { return super.performClick(); }
+
+    /** 屏幕坐标 → 字符下标（点空白处返回 -1） */
+    public int charAtPoint(float x, float y) {
+        if (doc.lines.isEmpty()) return -1;
+        float lineH = lineHeight();
+        int i = Math.round((y - anchorYpx() + scrollPos) / lineH);
+        if (i < 0 || i >= doc.lines.size()) {
+            // 允许点在相邻行附近的空白：按最近行算
+            i = clampInt(i, 0, doc.lines.size() - 1);
+        }
+        ScriptParser.Line ln = doc.lines.get(i);
+        float lx = x - ln.tx;
+        if (lx < -textSizePx || lx > ln.w + textSizePx) return -1;
+        int len = ln.e - ln.s;
+        int best = 0;
+        float bd = Float.MAX_VALUE;
+        for (int k = 0; k < len; k++) {
+            float cx = (ln.cx[k] + ln.cx[k + 1]) * 0.5f;
+            float d = Math.abs(cx - lx);
+            if (d < bd) { bd = d; best = k; }
+        }
+        if (bd > textSizePx * 1.2f) return -1;
+        return ln.s + best;
+    }
+
+    /* ================= 杂项 ================= */
+
+    private void report(boolean force) {
+        float frac = doc.text.isEmpty() ? 0 : posChar / Math.max(1, doc.text.length() - 1);
+        if (!force && Math.abs(frac - lastReported) < 0.002f) return;
+        lastReported = frac;
+        if (listener != null) listener.onTick(frac, activeLine, doc.lines.size());
+    }
+
+    private static float clamp(float v, float a, float b) { return v < a ? a : (v > b ? b : v); }
+
+    private static int clampInt(int v, int a, int b) { return v < a ? a : (v > b ? b : v); }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int ow, int oh) {
+        super.onSizeChanged(w, h, ow, oh);
+        relayout();
+    }
+}

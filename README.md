@@ -4,7 +4,9 @@
 
 **在线版（手机可用）：https://f1uke76.github.io/teleprompter/** —— https 托管，安卓 / iPhone 可直接用麦克风跟读。
 
-**安卓 App**：仓库根目录的 `提词器-android-v0.18.apk`，直接安装即可（自签名，需允许"未知来源"）。
+**安卓 App（原生版，推荐）**：仓库根目录的 `提词器-android-native-v1.0.0.apk`（约 51 MB，内置离线语音模型），自签名，安装时允许"未知来源"即可。
+
+**安卓 App（网页版封装）**：`提词器-android-v0.18.apk`，WebView 方案，保留作对照。
 
 > 所有版本都是**独立完整的单文件**，互不覆盖，可随时回退对比。
 
@@ -56,7 +58,8 @@
 | `v0.16` | 翻页器**只保留单击**（删长按/双击）；速度区间改 **2~7 字/秒**；快进/快退改为**连续滑行**；上下翻页键可选「切到语音跟读 / 切到自动滚动」 |
 | `v0.17` | **在线版** `index-online.html`（= `docs/index.html`，GitHub Pages 托管）：安卓 / iPhone 网页麦克风权限适配、手机布局、屏幕常亮 |
 | `v0.18` | 翻页器**固定 5 个键**（上一页 / 下一页 / 音量 + / 音量 − / Tab），删掉用不上的「其它键」占位行；老配置按 id 迁移，Tab 绑定不会丢 |
-| `apk` | **安卓应用版**：WebView 打包（`android-app/`），页面同源；应用内"在线跟读"不可用（WebView 无语音识别引擎，会引导用 Chrome 打开在线版），离线跟读 / 自动滚动可用 |
+| `apk` | **安卓应用版（WebView）**：`android-app/`，页面同源；应用内"在线跟读"不可用（WebView 无语音识别引擎），离线跟读 / 自动滚动可用 |
+| `native` | **安卓原生版**：`android-native/`，原生绘制 + 原生识别（在线 SpeechRecognizer / 离线 Vosk 双引擎），与网页版同等的三模式互切、翻页器 5 键自定义、点击跳转、配置导入导出 |
 
 最新版：本地 **`index-v0.18.html`** ／ 在线 **`index-online.html`**
 
@@ -129,8 +132,10 @@
 ```
 index.html ~ index-v0.18.html   各版本单文件应用（互相独立）
 index-online.html               在线版（手机适配），发布源的母本
-提词器-android-v0.18.apk        安卓安装包（WebView 封装，自签名）
-android-app/                    安卓工程（源码 / assets / 一键打包脚本 / 签名 keystore）
+提词器-android-native-v1.0.0.apk  原生安卓安装包（自绘 + 原生识别，自签名）
+提词器-android-v0.18.apk        安卓安装包（WebView 封装，历史方案）
+android-native/                 原生安卓工程（源码 / vosk 模型 / 一键打包脚本）
+android-app/                    安卓工程（WebView 方案：源码 / assets / 打包脚本 / 签名 keystore）
 docs/index.html                 GitHub Pages 实际发布的副本（由 build-online.cmd 生成）
 build-online.cmd                把 index-online.html 同步到 docs/ 的一键脚本
 按键侦听.html                    按键侦听工具
@@ -144,7 +149,45 @@ serve.ps1                       本地静态服务
 
 ---
 
-## 安卓 App
+## 安卓 App（原生版，推荐）
+
+`android-native/` 是纯原生实现：自绘 View 做「每句一行 + 行内连续左滑 + 纵向平滑上移」，原生音频与识别，**不使用 WebView**。网页版的功能在这里都有原生对应实现。
+
+界面上能看到的功能：
+
+| 位置 | 功能 |
+|---|---|
+| 顶栏 | 📂 打开（docx / txt）、📋 粘贴、▶ 自动、🎤 在线、🎧 离线、⚙ 设置（三个模式按钮互斥高亮，随时互切，切了不复位） |
+| 设置 · 速度 | 滑块 + 直接输入框，2–7 字/秒（标点也计字） |
+| 设置 · 排版 | 字号 20–140、行距 1.1–2.4、锚点上下 / 左右、字体下拉（默认 / 无衬线 / 衬线 / 等宽 / 细体 / 中黑）、词语高亮开关 |
+| 设置 · 翻页器 | 5 个键（上一页 / 下一页 / 音量 + / 音量 − / Tab）各一行：动作下拉 + 单独开关；动作含快进 / 快退 / 加速 / 减速 / 开始暂停 / 切换跟读↔自动 / 切到自动滚动 / 切到语音跟读 / 不响应 |
+| 设置 · 配置 | 导出 / 导入 JSON（含按键绑定） |
+| 正文 | 点任意一个字直接跳到该字 |
+| 底栏 | 模式 · 进度 · 行号，跟读时附最近识别文字 |
+
+**两种跟读**：在线用系统语音识别（更准，需要系统语音服务 + 网络），离线用内置 Vosk 中文小模型（约 44 MB，随 APK 打包，首次启动解压，不联网）。切换模式时会先释放另一个引擎，不会抢麦克风。
+
+### 打包
+
+```powershell
+powershell -ExecutionPolicy Bypass -File android-native/build-apk.ps1 -Ver 1.0.0
+```
+
+工具链用 build-tools 34.0.0 的 aapt2 / javac(8) / d8 / zipalign / apksigner，不需要 Gradle。脚本会先把工程拷到 `C:\tpbuild`（aapt2 遇到非 ASCII 路径会乱码），编译签名后再把 APK 拷回仓库根目录。
+
+### 调试入口
+
+- **关于软件连点五次** → 调试页：状态快照（模式 / 位置 / 速度 / 字号 / 锚点 / 字体 / 按键绑定 / 引擎状态 / 麦克风授权）、最近 200 条日志、5 个测试按键、常用动作按钮、任意动作 + JSON 参数执行框。
+- 日志落盘在 `files/debug/tp.log`，调试页可一键复制；平时提示只显示简短文字，细节只进日志。
+- 外部也可直接驱动（`action` 走同一套接口）：
+
+```bash
+adb shell am start -n com.f1uke76.teleprompter/.MainActivity --es action setCps --es args '{"value":4}'
+```
+
+可用动作：`state` `auto` `online` `offline` `stop` `seekFwd` `seekBack` `speedUp` `speedDown` `setCps` `setSize` `setLine` `setAnchor` `font` `highlight` `jump` `jump10` `jump90` `togglePlay` `modeToggle` `bind` `page` `tip` `settings` `close` `logtest`。
+
+## 安卓 App（WebView 版）
 
 `android-app/` 是一个不依赖 Gradle/AGP 的 WebView 打包工程，直接用 build-tools 的 aapt2 / javac / d8 / zipalign / apksigner 编译：
 

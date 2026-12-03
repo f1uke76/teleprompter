@@ -5,3 +5,8 @@
 *.docx binary
 *.jpg binary
 *.png binary
+*.apk binary
+*.zip binary
+*.jar binary
+*.so binary
+*.keystore binary
