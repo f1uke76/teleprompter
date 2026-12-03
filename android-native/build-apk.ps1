@@ -29,7 +29,7 @@ $KS_PASS = 'teleprompter'
 $ALIAS   = 'teleprompter'
 
 # ---- 0. 拷到纯英文暂存目录 ----
-$Stage = 'C:\tpbuild'
+$Stage = 'E:\tpbuild'
 if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force -Confirm:$false }
 New-Item -ItemType Directory -Path $Stage -Force | Out-Null
 foreach ($d in @('res', 'assets', 'src', 'libs')) {

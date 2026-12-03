@@ -51,6 +51,7 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
     private int lastActiveLine = -1;      // 上一帧的出列行，换行时恢复左对齐
     private int dragAxis;                 // 0 未定 1 横向（句内进度）2 纵向（按句滑动）
     private float dragStartScroll, dragAccumY;
+    private float anchorDownX, anchorDownY, anchorBaseX, anchorBaseY;  // 长按起点 → 锚点基准（相对拖动，不瞬移）
     private boolean dragPausedAuto, dragWasAuto;
     private float anchorXRatio = 0.18f;
     private float anchorYRatio = 0.42f;
@@ -494,8 +495,16 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
                     /* 长按当前行任意位置即可进入「拖锚点」：震动 + 十字准星给出反馈。
                        直接拖动不会先触发长按（有位移就取消），所以不会误改锚点。 */
                     int c = charAtPoint(e.getX(), e.getY());
-                    if (c < 0 || ScriptParser.lineOfChar(doc, c) != activeLine) return;
+                    if (c < 0 || ScriptParser.lineOfChar(doc, c) != activeLine) {
+                        Logger.d("touch", "长按不在当前行，忽略 c=" + c + " active=" + activeLine);
+                        return;
+                    }
                     anchorDrag = true;
+                    anchorDownX = e.getX(); anchorDownY = e.getY();
+                    /* 拖动期间不让父容器（外面可能还有可滚容器）抢走 MOVE，
+                       否则会收到 CANCEL，锚点只动一下就断 */
+                    if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                    anchorBaseX = anchorXpx(); anchorBaseY = anchorYpx();
                     buzz();
                     invalidate();
                     if (listener != null) listener.onAnchorDragStart();
@@ -505,7 +514,7 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
                 public boolean onScroll(MotionEvent e1, MotionEvent e2,
                                         float distanceX, float distanceY) {
                     if (scaling) return true;
-                    if (anchorDrag) { dragAnchor(distanceX, distanceY); return true; }
+                    if (anchorDrag) return true;   // 锚点拖动由 onTouchEvent 直接处理（长按后 GestureDetector 不再回调本方法）
                     /* 第一次移动时判定主轴：横 → 句内进度；纵 → 按句滑动 */
                     if (dragAxis == 0) {
                         float ax = Math.abs(distanceX), ay = Math.abs(distanceY);
@@ -532,8 +541,25 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
         if (act == MotionEvent.ACTION_DOWN) dragAxis = 0;
         scaleDetector.onTouchEvent(e);
         gestureDetector.onTouchEvent(e);
+        /*
+         * 锚点拖动必须在这里自己处理 MOVE：
+         * GestureDetector 一旦回调 onLongPress，内部就置 mInLongPress = true，
+         * 之后所有 ACTION_MOVE 都被它跳过、不再回调 onScroll。
+         * 之前把拖动写在 onScroll 里，所以「有提示、有震动，但拖不动」。
+         */
+        if (anchorDrag && act == MotionEvent.ACTION_MOVE && e.getPointerCount() == 1) {
+            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+            dragAnchorTo(e.getX(), e.getY());
+            return true;
+        }
+        if (act == MotionEvent.ACTION_POINTER_DOWN) anchorDrag = false;   // 双指捏合优先
         if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
-            if (anchorDrag) { anchorDrag = false; invalidate(); }
+            if (anchorDrag) {
+                anchorDrag = false;
+                invalidate();
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+                Logger.i("touch", "锚点拖动结束 x=" + Math.round(anchorXRatio * 100f) + "%");
+            }
             if (dragAxis == 2) snapToLine();
             dragAxis = 0;
         }
@@ -611,17 +637,40 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
         report(true);
     }
 
-    /** 长按高亮后拖动：改锚点位置（屏幕比例），并通知设置面板同步滑块 */
-    private void dragAnchor(float dx, float dy) {
-        anchorXRatio = clamp(anchorXRatio - dx / Math.max(1, getWidth()), 0.05f, 0.6f);
-        anchorYRatio = clamp(anchorYRatio - dy / Math.max(1, getHeight()), 0.1f, 0.85f);
-        relayout();
+    /**
+     * 拖动锚点：锚点跟着手指平移，保持「长按点 ↔ 锚点」的相对位置，
+     * 所以不会一按下去锚点就瞬移到手指下面。
+     */
+    private void dragAnchorTo(float x, float y) {
+        float nx = anchorBaseX + (x - anchorDownX);
+        float ny = anchorBaseY + (y - anchorDownY);
+        anchorXRatio = clamp(nx / Math.max(1, getWidth()), 0.05f, 0.6f);
+        anchorYRatio = clamp(ny / Math.max(1, getHeight()), 0.1f, 0.85f);
+        reanchor();
         if (listener != null) listener.onAnchorChanged(anchorXRatio, anchorYRatio);
+    }
+
+    /** 只按新锚点重设各行 tx（拖动时每帧重排太慢，字宽数组不用重建） */
+    private void reanchor() {
+        float aX = anchorXpx();
+        for (int i = 0; i < doc.lines.size(); i++) doc.lines.get(i).tx = aX;
+        updateActive();          // 当前行由当前字符重新贴到新锚点
         invalidate();
     }
 
     @Override
     public boolean performClick() { return super.performClick(); }
+
+    /** 调试：模拟「长按 (x1,y1) 后拖到 (x2,y2)」，走与真实拖动相同的代码路径 */
+    public String debugDragAnchor(float x1, float y1, float x2, float y2) {
+        anchorDownX = x1; anchorDownY = y1;
+        anchorBaseX = anchorXpx(); anchorBaseY = anchorYpx();
+        anchorDrag = true;
+        dragAnchorTo(x2, y2);
+        anchorDrag = false;
+        return String.format(java.util.Locale.US, "ax=%.0f%% ay=%.0f%% | %s",
+                anchorXRatio * 100f, anchorYRatio * 100f, debugAnchor());
+    }
 
     /** 屏幕坐标 → 字符下标（点空白处返回 -1） */
     public int charAtPoint(float x, float y) {

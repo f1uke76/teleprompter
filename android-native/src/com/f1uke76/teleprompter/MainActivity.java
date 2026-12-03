@@ -109,6 +109,7 @@ public class MainActivity extends Activity implements DebugApi.Host {
     private String mode = MODE_IDLE;
     private String page = "main";
     private String lastAsr = "";
+    private int lastAnchorSaveX = -1, lastAnchorSaveY = -1;
     private long lastAnchorLog;
     private final android.os.Handler uiHandler = new android.os.Handler(android.os.Looper.getMainLooper());
 
@@ -220,8 +221,13 @@ public class MainActivity extends Activity implements DebugApi.Host {
                 if (sbAy != null) sbAy.setProgress(Math.round(ayVal) - 10);
                 if (lbAx != null) lbAx.setText(String.format("%.0f%%", axVal));
                 if (lbAy != null) lbAy.setText(String.format("%.0f%%", ayVal));
-                sp.edit().putFloat("ax", axVal).putFloat("ay", ayVal).apply();
-                Logger.i("touch", "锚点 x=" + Math.round(axVal) + "% y=" + Math.round(ayVal) + "%");
+                int ix = Math.round(axVal), iy = Math.round(ayVal);
+                if (ix != lastAnchorSaveX || iy != lastAnchorSaveY) {
+                    /* 拖动时按整百分点节流：每帧都写配置 + 写日志会把拖动拖卡 */
+                    lastAnchorSaveX = ix; lastAnchorSaveY = iy;
+                    sp.edit().putFloat("ax", axVal).putFloat("ay", ayVal).apply();
+                    Logger.i("touch", "锚点 x=" + ix + "% y=" + iy + "%");
+                }
             }
         });
         panel = buildPanel();
@@ -1559,7 +1565,7 @@ public class MainActivity extends Activity implements DebugApi.Host {
                 "setCps", "setSize", "setLine", "setAnchor", "font", "highlight",
                 "setSeekChars", "setVolStep",
                 "togglePlay", "modeToggle", "jump10", "jump90",
-                "settings", "close", "logtest"
+                "settings", "close", "logtest", "dragTest"
         };
     }
 
@@ -1585,6 +1591,16 @@ public class MainActivity extends Activity implements DebugApi.Host {
              * 锚点行为采样：一次调用内自己跑自动滚动并连续记录读数。
              * 外部逐次发 state 会被系统的 pause/resume 打断滚动，测不出漂移。
              */
+            case "dragTest": {
+                float w = Math.max(1, tv.getWidth()), h = Math.max(1, tv.getHeight());
+                String r = tv.debugDragAnchor(
+                        (float) a.optDouble("x1", w * 0.3),
+                        (float) a.optDouble("y1", h * 0.5),
+                        (float) a.optDouble("x2", w * 0.2),
+                        (float) a.optDouble("y2", h * 0.5));
+                Logger.i("debug", "dragTest " + r);
+                return r;
+            }
             case "probe": {
                 final int n = Math.max(3, Math.min(40, a.optInt("times", 10)));
                 final int gap = Math.max(100, Math.min(2000, a.optInt("gap", 400)));

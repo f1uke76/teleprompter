@@ -55,10 +55,18 @@ public final class DebugApi {
         }
         if (args == null) args = new JSONObject();
         /* 也支持直接传数值 extra：adb 里 JSON 引号常被 shell 吞掉，
-           --ef x 55 --ei times 10 这种写法更可靠 */
+           --ef x1 700 --ei times 10 这种写法更可靠。
+           这里把**所有**数值 extra 都收进 args，不再限定固定几个键
+           （之前只认 x/y/value/times/gap/chars，x1/y1/x2/y2 读不到，测试时参数被丢掉）。 */
         try {
-            for (String k : new String[]{"x", "y", "value", "times", "gap", "chars"}) {
-                if (it.hasExtra(k)) args.put(k, (double) it.getFloatExtra(k, it.getIntExtra(k, 0)));
+            android.os.Bundle b = it.getExtras();
+            if (b != null) {
+                for (String k : b.keySet()) {
+                    Object v = b.get(k);
+                    if (v instanceof Float) args.put(k, (double) (Float) v);
+                    else if (v instanceof Integer) args.put(k, (double) (Integer) v);
+                    else if (v instanceof Long) args.put(k, (double) (Long) v);
+                }
             }
         } catch (Exception ignored) {
         }
