@@ -76,6 +76,7 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
     private float vDrive;         // 驱动速度（字/秒），限幅变化率后跟随 rateCps
     private float vApplied;       // 实际施加速度（再低通一次，纠偏不冲击画面）
     private long lastAdvMs;       // 最近一次识别推进的时刻（停顿判定）
+    private long lastVoiceLog;    // 跟读诊断日志节流
 
     private Seek seek;                     // 快进/快退滑行
     private Listener listener;
@@ -227,8 +228,11 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
             float dt = (now - lastAdvMs) / 1000f;
             if (dt > 0.06f && dt < 5f) {
                 float inst = (charIdx - desiredChar) / dt;
-                if (inst >= 0.6f && inst <= 16f) {   // 过滤不可能的跳变（跳读/误匹配）
-                    rateCps += (inst - rateCps) * (1f - (float) Math.exp(-dt / 1.6f));
+                if (inst >= 0.6f && inst <= 25f) {   // 过滤不可能的跳变（跳读/误匹配）
+                    /* 第一次估到语速就直接采用：从 0 慢慢爬会让画面头几秒明显偏慢，
+                       越落越多，看起来像「不跟读」 */
+                    if (rateCps <= 0f) { rateCps = inst; vDrive = inst; }
+                    else rateCps += (inst - rateCps) * (1f - (float) Math.exp(-dt / 1.6f));
                 }
             }
         }
@@ -321,27 +325,46 @@ public class TeleprompterView extends View implements Choreographer.FrameCallbac
                  * 这样画面是一条匀速滑行的读稿线，不会「冲一下、停一下」。
                  */
                 long now = SystemClock.uptimeMillis();
-                float targetV = clamp(rateCps > 0 ? rateCps : cps, 0.8f, 12f);
-                if (vDrive <= 0) vDrive = targetV;
-                float lim = Math.max(0.02f, vDrive * 0.12f * dt);
-                vDrive += clamp(targetV - vDrive, -lim, lim);
-
-                boolean idle = lastAdvMs == 0 || (now - lastAdvMs) > 1200;
-                float drive = idle ? 0f : vDrive;
+                /* rateCps 自己已经做了 1.6s 低通，这里不再叠「每秒最多变 12%」的第二层限速：
+                   那层会把起步爬到实际语速拖到十几秒，正是「慢悠悠」的来源 */
+                float targetV = clamp(rateCps > 0 ? rateCps : cps, 0.6f, 12f);
+                vDrive = targetV;
 
                 float err = desiredChar - posChar;
-                float v = drive + err * 0.45f;                // 比例纠偏：落后就稍快，超前就收
+                /*
+                 * 停顿判定只用来「刹住已经追平的车」。
+                 * 之前照搬网页版的 1.2 秒，但网页用的是 Web Speech（结果密），
+                 * 离线 Vosk 的 partial 间隔常常 1~3 秒 —— 一到 1.2 秒就把速度归零，
+                 * 结果画面几乎不动（用户反馈「根本没有跟读」）。放宽到 2.5 秒，
+                 * 并且只要还有没追上的距离（err >= 0.5 字）就照走不误。
+                 */
+                boolean idle = lastAdvMs > 0 && (now - lastAdvMs) > 2500;
+                /* lastAdvMs==0 = 还没收到任何识别结果：这时候不能拿 cps 当速度，
+                   否则一开跟读、人还没开口，画面就自己往前跑 */
+                float drive = (lastAdvMs == 0 || (idle && err < 0.5f)) ? 0f : vDrive;
+
+                float v = drive + err * 0.55f;                // 比例纠偏：落后就稍快，超前就收
                 if (v < 0) v = 0;
-                float cap = Math.max(2f * Math.max(drive, 0.5f), 1.2f);
+                /* 上限给「基准 + 2.5 字/秒」的追赶余量：原来压到 drive 的 2 倍（最低 1.2），
+                   识别一次跳 3~4 字时只能蠕过去，观感就是没反应 */
+                float cap = Math.max(drive + 2.5f, Math.min(drive + 12f, err * 1.2f));
                 if (v > cap) v = cap;
-                vApplied += (v - vApplied) * Math.min(1f, dt / 0.30f);
+                vApplied += (v - vApplied) * Math.min(1f, dt / 0.25f);
                 posChar += vApplied * dt;
+
+                /* 诊断日志（0.5s 一行）：跟读不动时看这一行就知道卡在哪一环 */
+                if (now - lastVoiceLog > 500) {
+                    lastVoiceLog = now;
+                    Logger.i("voice", String.format(java.util.Locale.US,
+                            "rate=%.1f drive=%.1f v=%.2f err=%.1f pos=%.1f des=%.0f idle=%b",
+                            rateCps, drive, vApplied, err, posChar, desiredChar, idle));
+                }
 
                 /* 长期漂移兜底：和识别位置差超过 4 字就慢慢拉回（软拉，不硬夹位——
                    硬夹会在识别跳变那一帧产生一次瞬移，正是「跳一下」的来源） */
                 float d2 = desiredChar - posChar;
-                if (d2 > 4f) posChar += (d2 - 4f) * Math.min(1f, dt);
-                else if (d2 < -4f) posChar -= (-d2 - 4f) * Math.min(1f, dt);
+                if (d2 > 12f) posChar += (d2 - 12f) * Math.min(1f, dt);
+                else if (d2 < -12f) posChar -= (-d2 - 12f) * Math.min(1f, dt);
             }
             posChar = clamp(posChar, 0, Math.max(0, n - 1));
 

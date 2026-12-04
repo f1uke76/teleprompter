@@ -1,44 +1,67 @@
 package com.f1uke76.teleprompter;
 
+import java.util.ArrayList;
+
 /**
  * 语音识别结果 → 讲稿位置 的匹配器。
  *
- * 策略（与网页版同一套思路，改动过的地方在注释里）：
- *  - 讲稿侧先做「去标点归一化」，得到 nText 与 norm→原文下标表，识别文本同样归一化；
- *  - 只允许**向前**匹配：在 [当前位置-4, 当前位置+240] 的窗口里找；
- *  - 从最长的后缀开始试（最多 14 字），命中即推进；越长越可靠；
- *  - 单字兜底只允许紧邻 ≤4 字，避免同字跨句乱跳。
+ * 与网页版 v0.22 的 findTokenMatch 同一套策略（原来这里是字符级后缀匹配，
+ * 短串允许前跳 14 字、长串 140 字，同音词一撞就跳到别的句子上去）：
+ *
+ *  1) 长锚点（6~30 词）：局部窗口 [cursor-m-4, cursor+40] 精确匹配，有前进立即采用；
+ *  2) 中锚点（3~5 词）：同窗口；
+ *  3) 短锚点（1~2 词）：**只允许紧邻**（cursor-1 ~ cursor+3），绝不跨句跳；
+ *  4) 全局重同步：只有连续 ≥10 词强匹配才允许大跳（真跳读/漏读）；
+ *  5) 全失败时用字符级兜底，但窗口收紧到 ±30 字，且最短 4 字 —— 宁可不跟，也不乱跳。
+ *
+ * 词元切分沿用 ScriptParser：汉字一字一词，英文/数字连续成词，标点不算。
  */
 public class Matcher {
 
     private final ScriptParser.Doc doc;
+
+    private String[] tokText = new String[0];   // 每个词元的归一化文本
+    private int tokCursor = 0;                  // 下一个待匹配的词元（单调前进）
+    private int lastTok = -1;                   // 上次确认到的词元
+    private String lastFed = "";                // 上次喂进来的识别文本（去重）
+
+    /* 字符级兜底用的归一化全文 */
     private String nText = "";
     private int[] nMap = new int[0];
-    private int cursor = 0;                 // 已确认到的「原文」字符位置
-    private String lastFed = "";             // 上一句喂进来的（避免重复推进）
 
     public Matcher(ScriptParser.Doc d) {
-        doc = d;
-        buildNorm();
+        doc = d == null ? new ScriptParser.Doc() : d;
+        build();
     }
 
-    public void reset(int c) { cursor = Math.max(0, Math.min(doc.text.length(), c)); lastFed = ""; }
+    public void reset(int c) {
+        int n = doc.text.length();
+        int cc = Math.max(0, Math.min(n, c));
+        lastFed = "";
+        lastTok = -1;
+        tokCursor = tokIndexOfChar(cc);
+        if (tokCursor < 0) tokCursor = 0;
+    }
 
-    public int cursor() { return cursor; }
+    public int cursor() {
+        return lastTok >= 0 && lastTok < doc.toks.size() ? doc.toks.get(lastTok).s : 0;
+    }
 
-    private void buildNorm() {
-        String t = doc.text;
-        StringBuilder sb = new StringBuilder(t.length());
+    private void build() {
+        int tn = doc.toks.size();
+        tokText = new String[tn];
+        for (int i = 0; i < tn; i++) {
+            ScriptParser.Token t = doc.toks.get(i);
+            tokText[i] = norm(doc.text.substring(t.s, t.e));
+        }
+        StringBuilder sb = new StringBuilder();
         int cnt = 0;
-        for (int i = 0; i < t.length(); i++) if (keep(t.charAt(i))) cnt++;
+        for (int i = 0; i < doc.text.length(); i++) if (keep(doc.text.charAt(i))) cnt++;
         nMap = new int[cnt];
         int k = 0;
-        for (int i = 0; i < t.length(); i++) {
-            char c = t.charAt(i);
-            if (keep(c)) {
-                sb.append(Character.toLowerCase(c));
-                nMap[k++] = i;
-            }
+        for (int i = 0; i < doc.text.length(); i++) {
+            char c = doc.text.charAt(i);
+            if (keep(c)) { sb.append(Character.toLowerCase(c)); nMap[k++] = i; }
         }
         nText = sb.toString();
     }
@@ -58,7 +81,38 @@ public class Matcher {
         return b.toString();
     }
 
-    /** 原文下标 → 归一化下标（找不到就返回最近的） */
+    /** 识别文本 → 词元序列（与 ScriptParser 同一套切分） */
+    private static ArrayList<String> tokenize(String s) {
+        ArrayList<String> out = new ArrayList<>();
+        int i = 0, n = s.length();
+        while (i < n) {
+            char c = s.charAt(i);
+            if (keep(c)) {
+                if (isCJK(c)) { out.add(String.valueOf(Character.toLowerCase(c))); i++; }
+                else {
+                    int j = i + 1;
+                    while (j < n && keep(s.charAt(j)) && !isCJK(s.charAt(j))) j++;
+                    out.add(s.substring(i, j).toLowerCase());
+                    i = j;
+                }
+            } else i++;
+        }
+        return out;
+    }
+
+    private static boolean isCJK(char c) {
+        return (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF);
+    }
+
+    private int tokIndexOfChar(int c) {
+        int lo = 0, hi = doc.toks.size() - 1, ans = -1;
+        while (lo <= hi) {
+            int m = (lo + hi) >>> 1;
+            if (doc.toks.get(m).s <= c) { ans = m; lo = m + 1; } else hi = m - 1;
+        }
+        return ans;
+    }
+
     private int normPosOf(int orig) {
         int lo = 0, hi = nMap.length - 1, ans = 0;
         while (lo <= hi) {
@@ -68,84 +122,119 @@ public class Matcher {
         return ans;
     }
 
-    /**
-     * 喂入一次识别结果。
-     * @return 匹配到的新位置（原文字符下标，可直接喂给 TeleprompterView.setVoiceTarget）；
-     *         没匹配到返回 -1。
-     */
-    public int feed(String asrText) {
-        String s = norm(asrText);
-        if (s.length() < 2 || nText.isEmpty()) return -1;
-        if (s.equals(lastFed)) return -1;        // 同一句重复上报（part 未变）：不再推进
-        lastFed = s;
-
-        int cNorm = normPosOf(cursor);
-
-        int maxLen = Math.min(s.length(), 14);
-        for (int len = maxLen; len >= 3; len--) {
-            // 越短越容易撞车：短串只允许紧邻前跳，长串放宽
-            int maxAhead = len >= 8 ? 140 : (len >= 5 ? 45 : 14);
-            int to = Math.min(nText.length(), cNorm + maxAhead);
-            // 起点放到「只为让位置前进」的最靠后处：累积式识别结果（今天→今天天气→…）
-            // 的后缀本来就覆盖当前位置，若仍从 cNorm-3 起扫，长句一过 17 字就会永远扫不到。
-            int fromL = Math.max(0, cNorm - len + 1);
-            // 从 fromL 往后扫，第一个命中就是「离当前位置最近」的那处
-            int idx = indexOf(s.substring(s.length() - len), fromL, to);
-            if (idx >= 0) {
-                cursor = nMap[idx + len - 1] + 1;
-                return cursor - 1;
-            }
+    private boolean matchAt(int s, ArrayList<String> seq) {
+        int m = seq.size();
+        if (s < 0 || s + m > tokText.length) return false;
+        for (int k = 0; k < m; k++) {
+            if (!seq.get(k).equals(tokText[s + k])) return false;
         }
-        /*
-         * 模糊定位：识别里有错字/漏字时，上面按后缀精确匹配会整段失效
-         *（实测 10% 错字只跟到 62%）。这里在前进窗口内找「最像」的位置：
-         * 10 字容 2 处不同、6 字容 1 处不同，取相似度最高且最靠前的一处。
-         */
-        int[] qs = {10, 6};
-        int[] tol = {2, 1};
-        for (int t = 0; t < qs.length; t++) {
-            int qlen = qs[t];
-            if (s.length() < qlen) break;
-            String q = s.substring(s.length() - qlen);
-            int fromF = Math.max(0, cNorm - qlen + 1);
-            int toF = Math.min(nText.length() - qlen, cNorm + (qlen >= 10 ? 60 : 20));
-            int bestIdx = -1, bestHit = -1;
-            for (int i = fromF; i <= toF; i++) {
-                int hit = 0;
-                for (int k = 0; k < qlen; k++) {
-                    if (nText.charAt(i + k) == q.charAt(k)) hit++;
-                }
-                if (hit > bestHit) { bestHit = hit; bestIdx = i; }
-                if (hit == qlen) break;
-            }
-            if (bestIdx >= 0 && bestHit >= qlen - tol[t]) {
-                cursor = nMap[bestIdx + qlen - 1] + 1;
-                return cursor - 1;
-            }
-        }
-
-        // 两字：只认紧邻
-        int to2 = Math.min(nText.length(), cNorm + 10);
-        int i2 = indexOf(s.substring(s.length() - 2), Math.max(0, cNorm - 1), to2);
-        if (i2 >= 0) {
-            cursor = nMap[i2 + 1] + 1;
-            return cursor - 1;
-        }        // 单字兜底：只认紧邻
-        int to1 = Math.min(nText.length(), cNorm + 6);
-        int i1 = indexOf(s.substring(s.length() - 1), Math.max(0, cNorm), to1);
-        if (i1 >= 0) {
-            cursor = nMap[i1] + 1;
-            return cursor - 1;
-        }
-        return -1;
+        return true;
     }
 
-    private int indexOf(String needle, int from, int to) {
-        if (needle.isEmpty() || to <= from) return -1;
-        int last = Math.min(to, nText.length()) - needle.length();
-        for (int i = from; i <= last; i++) {
-            if (nText.startsWith(needle, i)) return i;
+    private ArrayList<String> tail(ArrayList<String> t, int m) {
+        return new ArrayList<>(t.subList(t.size() - m, t.size()));
+    }
+
+    /**
+     * 喂入一次识别结果。
+     * @return 匹配到的原文位置（该词的首字下标）；没匹配到返回 -1。
+     */
+    public int feed(String asrText) {
+        if (asrText == null) return -1;
+        String raw = asrText.trim();
+        if (raw.isEmpty()) return -1;
+        if (raw.equals(lastFed)) return -1;      // 结果没变：不重复推进
+        lastFed = raw;
+
+        ArrayList<String> t = tokenize(raw);
+        if (t.isEmpty() || tokText.length == 0) return -1;
+
+        int N = tokText.length, L = t.size();
+
+        int cur = -1, matched = 0;
+
+        /* ① 长锚点 6~30 词：局部窗口精确匹配，有前进立即采用 */
+        for (int m = Math.min(30, L); m >= 6 && cur < 0; m--) {
+            ArrayList<String> seq = tail(t, m);
+            int from = Math.max(0, tokCursor - m - 4);
+            int to = Math.min(N - 1, tokCursor + 40);
+            int behind = -1;
+            for (int s = from; s + m - 1 <= to; s++) {
+                if (matchAt(s, seq)) {
+                    if (s + m > tokCursor) { cur = s + m - 1; matched = m; break; }
+                    behind = s + m - 1;               // 没前进：记最靠后的一处
+                }
+            }
+            if (cur < 0 && behind >= 0) { cur = behind; matched = m; }
         }
-        return -1;
+
+        /* ② 中锚点 3~5 词：同窗口 */
+        for (int m = Math.min(5, L); m >= 3 && cur < 0; m--) {
+            ArrayList<String> seq = tail(t, m);
+            int from = Math.max(0, tokCursor - m - 4);
+            int to = Math.min(N - 1, tokCursor + 40);
+            for (int s = from; s + m - 1 <= to; s++) {
+                if (matchAt(s, seq)) { cur = s + m - 1; matched = m; break; }
+            }
+        }
+
+        /* ③ 单/双词：只允许紧邻前进（最多 +3 词），绝不跨句跳 */
+        for (int m = Math.min(2, L); m >= 1 && cur < 0; m--) {
+            ArrayList<String> seq = tail(t, m);
+            int lo = Math.max(0, tokCursor - 1), hi = Math.min(N - 1, tokCursor + 3);
+            for (int s = lo; s + m - 1 <= hi; s++) {
+                if (matchAt(s, seq)) { cur = s + m - 1; matched = m; break; }
+            }
+        }
+
+        /* ④ 全局重同步：只有连续 ≥10 词强匹配才允许大跳 */
+        if (cur < 0 && L >= 10) {
+            for (int m = Math.min(24, L); m >= 10 && cur < 0; m--) {
+                ArrayList<String> seq = tail(t, m);
+                for (int s = Math.max(0, tokCursor); s + m - 1 < N; s++) {
+                    if (matchAt(s, seq)) { cur = s + m - 1; matched = m; break; }
+                }
+                if (cur < 0) {
+                    for (int s = 0; s + m - 1 < N; s++) {
+                        if (matchAt(s, seq)) { cur = s + m - 1; matched = m; break; }
+                    }
+                }
+            }
+        }
+
+        /* ⑤ 字符级兜底：窗口 ±30 字、最短 4 字，宁可不跟也不乱跳 */
+        if (cur < 0) {
+            String s = norm(raw);
+            if (s.length() >= 4) {
+                int cNorm = normPosOf(lastTok >= 0 ? doc.toks.get(lastTok).s : 0);
+                int qlen = Math.min(10, s.length());
+                String q = s.substring(s.length() - qlen);
+                int from = Math.max(0, cNorm - 30);
+                int to = Math.min(nText.length() - qlen, cNorm + 30);
+                for (int i = from; i <= to; i++) {
+                    if (nText.startsWith(q, i)) {
+                        int k = tokIndexAtNorm(i + qlen - 1);
+                        if (k >= 0) { cur = k; matched = 4; }
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (cur < 0) return -1;
+
+        /* 只允许前进；强匹配（≥10 词）才接受回退，避免同音词来回跳 */
+        if (lastTok >= 0 && cur < lastTok - 1 && matched < 10) return -1;
+        if (cur == lastTok) return -1;
+
+        lastTok = cur;
+        tokCursor = Math.max(tokCursor, cur + 1);
+        return doc.toks.get(cur).s;
+    }
+
+    /** 归一化下标 → 词元下标 */
+    private int tokIndexAtNorm(int nIdx) {
+        if (nIdx < 0 || nIdx >= nMap.length) return -1;
+        return tokIndexOfChar(nMap[nIdx]);
     }
 }
