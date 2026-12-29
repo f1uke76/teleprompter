@@ -210,10 +210,10 @@
   #padBtn{min-width:112px;}
   body.pad-on #padBtn{background:#2e9e5b;color:#fff;border-color:#2e9e5b;}
 
-  #toast{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);z-index:35;
-    background:rgba(18,20,26,.92);border:1px solid #3a3f4b;color:#eee;padding:9px 18px;border-radius:14px;
-    font-size:13px;line-height:1.55;opacity:0;transition:opacity .3s;pointer-events:none;white-space:normal;
-    max-width:min(90vw,760px);text-align:center;}
+  #toast{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);z-index:35;
+    background:rgba(18,20,26,.9);border:1px solid #3a3f4b;color:#eee;padding:6px 13px;border-radius:11px;
+    font-size:12px;line-height:1.45;opacity:0;transition:opacity .18s;pointer-events:none;white-space:normal;
+    max-width:min(84vw,640px);text-align:center;}
   #toast.show{opacity:1;}
 
   /* ===== v0.1 阅读锚点 ===== */
@@ -1838,10 +1838,12 @@ function setSpeed(v){
 }
 function applySpeed(){ setSpeed(document.getElementById('speedRange').value); }
 /* ============ 提示 ============ */
-function toast(msg,ms=3000){
+function toast(msg,ms=1400){
   const el=document.getElementById('toast'); if(!el) return;
   el.textContent=msg; el.classList.add('show');
-  clearTimeout(toast._t); toast._t=setTimeout(()=>el.classList.remove('show'),ms);
+  /* 安卓适配：底部提示显示时间缩短（上限 2 秒），少占屏幕 */
+  const dur=Math.max(600,Math.min(2000,Math.round((ms||1400)*0.5)));
+  clearTimeout(toast._t); toast._t=setTimeout(()=>el.classList.remove('show'),dur);
 }
 
 /* ============ v0.14 三种模式互斥，可随时互相切换 ============
