@@ -716,6 +716,7 @@ async function loadFile(file){
 }
 function setScript(text){
   fullText=text||'';
+  buildMarkMask(fullText);          /* 安卓适配：先掩掉【翻页】【标题】等标记，再建识别索引 */
   buildNorm(fullText);
   buildTokens(fullText);
   buildLines(fullText);
@@ -837,24 +838,35 @@ async function loadDefaultDoc(){
   /* 安卓适配：不再弹出“已载入文档/演示稿”提示 */
 }
 
+/* 安卓适配：【翻页】【标题】【子标题】这类【…】标记只用于画面提示，不念出来，
+   因此从识别用的归一化文本与词元中完全排除（字符下标仍对齐原文，显示/高亮/滚动不受影响） */
+let markMask=[];
+function buildMarkMask(text){
+  markMask=new Array(text.length).fill(false);
+  const re=/【[^】]*】/g; let m;
+  while((m=re.exec(text))!==null){
+    for(let k=m.index;k<m.index+m[0].length;k++) markMask[k]=true;
+  }
+}
 function buildNorm(text){
   normFull=''; normMap=[];
   for(let i=0;i<text.length;i++){
-    if(isWordChar(text[i])){ normFull+=text[i].toLowerCase(); normMap.push(i); }
+    if(!markMask[i] && isWordChar(text[i])){ normFull+=text[i].toLowerCase(); normMap.push(i); }
   }
 }
-/* 词元切分：中日韩文字逐字，拉丁字母/数字连成词 */
+/* 词元切分：中日韩文字逐字，拉丁字母/数字连成词；标记区间跳过 */
 const CJK=/[\u3400-\u9fff\uf900-\ufaff]/;
 function buildTokens(text){
   scriptTokens=[];
   let i=0;
   while(i<text.length){
+    if(markMask[i]){ i++; continue; }
     const ch=text[i];
     if(CJK.test(ch)){
       scriptTokens.push({s:i,e:i+1,t:ch.toLowerCase()}); i++;
     }else if(/[A-Za-z0-9]/.test(ch)){
       let j=i+1;
-      while(j<text.length && /[A-Za-z0-9']/.test(text[j])) j++;
+      while(j<text.length && !markMask[j] && /[A-Za-z0-9']/.test(text[j])) j++;
       scriptTokens.push({s:i,e:j,t:text.slice(i,j).toLowerCase()}); i=j;
     }else i++;
   }
