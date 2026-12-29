@@ -458,14 +458,14 @@
     <div class="drop" id="drop">松开以加载文档</div>
     <div id="toast"></div>
 
-    <!-- 安卓适配：虚拟翻页器（方向键：上加速 / 下减速 / 左快进 / 右快退 / 中暂停继续） -->
+    <!-- 安卓适配：虚拟翻页器（方向键：上加速 / 下减速 / 左快退 / 右快进 / 中暂停继续） -->
     <div id="vpad" aria-label="虚拟翻页器">
       <span></span>
       <button type="button" data-vact="speedUp">▲<small>加速</small></button>
       <span></span>
-      <button type="button" data-vact="seekFwd">⏩<small>快进</small></button>
-      <button type="button" data-vact="togglePlay" class="mid" id="vpadMid">▶<small>暂停/继续</small></button>
       <button type="button" data-vact="seekBack">⏪<small>快退</small></button>
+      <button type="button" data-vact="togglePlay" class="mid" id="vpadMid">▶<small>暂停/继续</small></button>
+      <button type="button" data-vact="seekFwd">⏩<small>快进</small></button>
       <span></span>
       <button type="button" data-vact="speedDown">▼<small>减速</small></button>
       <span></span>
@@ -2950,7 +2950,7 @@ if(m_coarse){
 document.addEventListener('fullscreenchange',()=>{ setTimeout(()=>{ syncAppHeight(); lineYValid=false; applyAnchor(); },150); });
 
 /* ===== 安卓适配：虚拟翻页器（方向键）=====
-   上=加速 · 下=减速 · 左=快进 · 右=快退 · 中=暂停/继续
+   上=加速 · 下=减速 · 左=快退 · 右=快进 · 中=暂停/继续
    直接复用翻页器既有动作 padOnAction（不改原键盘逻辑），按下即响应、长按连续触发 */
 (function initVpad(){
   const pad=document.getElementById('vpad'); if(!pad) return;
