@@ -281,6 +281,8 @@
     #vpad button.mid{background:rgba(61,169,252,.2);border-color:#3da9fc;color:#9fe0ff;}
     #vpad button.mid:active,#vpad button.mid.hit{background:#3da9fc;color:#001;transform:scale(.94);}
   }
+  /* 设置里的「显示虚拟翻页器」开关：关闭时隐藏左下角方向键 */
+  body.vpad-off #vpad{display:none!important;}
 </style>
 </head>
 <body>
@@ -436,6 +438,11 @@
           <button id="fsBtn" class="ghost">⛶ 全屏</button>
           <button id="resetBtn" class="ghost">↺ 复位</button>
           <button id="helpBtn" class="ghost">? 说明</button>
+        </div>
+        <div class="frow" style="margin-top:6px">
+          <label style="width:auto;display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:#cfd6e4">
+            <input type="checkbox" id="vpadShowCheck" checked style="width:15px;height:15px;accent-color:#2e9e5b">显示左下角虚拟翻页器
+          </label>
         </div>
       </div>
 
@@ -716,6 +723,7 @@ async function loadFile(file){
 }
 function setScript(text){
   fullText=text||'';
+  resetReadClock();
   buildMarkMask(fullText);          /* 安卓适配：先掩掉【翻页】【标题】等标记，再建识别索引 */
   buildNorm(fullText);
   buildTokens(fullText);
@@ -1363,7 +1371,24 @@ function updateRateHud(){
   el.textContent='语速 ≈ '+rateTok.toFixed(1)+' 字/秒 · 约 '+Math.round(rateTok*60)+' 字/分 · 预滚 '+(rateTok*leadSec).toFixed(1)+' 字';
 }
 function scrollToChar(i){ const k=tokenIndexAtChar(i); focusToken(k>=0?k:0); }
-var progPct=0;   /* 安卓适配：进度显示在顶栏状态框里（原底部栏已删除） */
+var progPct=0;          /* 保留原进度计算（供内部使用） */
+var readElapsedSec=0;   /* 安卓适配：实际已读时长（秒），仅朗读推进时累计 */
+function resetReadClock(){ readElapsedSec=0; }
+function fmtDurSec(sec){
+  sec=Math.max(0,Math.round(sec));
+  const m=Math.floor(sec/60), ss=sec%60;
+  return m>0 ? (m+'分'+(ss<10?'0':'')+ss+'秒') : (ss+'秒');
+}
+/* 按当前语速预估读完全稿总时长 = 已读时长 + 剩余词元/当前语速 */
+function estTotalSec(){
+  const N=scriptTokens.length; if(!N) return 0;
+  const c=Math.max(0,curCharPos());
+  const k=Math.max(0,tokenIndexAtChar(Math.floor(c)));
+  const rem=N-(k+1);
+  const followNow=(recRunning||voskRunning||following);
+  const cps=(followNow && rateSamples>=2 && rateTok>0.5) ? rateTok : Math.max(0.2,speed);
+  return readElapsedSec + Math.max(0,rem)/cps;
+}
 function updateProgress(){
   let p;
   if(lastAnchorTok>=0 && scriptTokens.length){ p=(lastAnchorTok+1)/scriptTokens.length*100; }
@@ -2203,6 +2228,7 @@ function curCharPos(){
 /* 滑行结束后把跟读游标一起挪到新位置，避免识别把画面拽回原处 */
 function padCommitFollowPos(){
   const N=scriptTokens.length; if(!N) return;
+  resetReadClock();
   const c=Math.max(0,autoChar);
   const ai=Math.max(0,Math.min(N-1,tokenIndexAtChar(Math.floor(c))));
   actualPos=ai; predPos=ai; hPos=hPosFromChar(c);
@@ -2405,7 +2431,7 @@ function padTogglePanel(force){
 function updateHud(){
   const el=document.getElementById('hud'); if(!el) return;
   /* 安卓适配：顶栏空间有限，只显示速度/快进/调速一行；翻页器按键绑定行已隐藏 */
-  el.textContent='速度 '+speed.toFixed(1)+' 字/秒 · 快进 '+padTapChars.toFixed(2)+' 字 · 调速 '+padVolStep.toFixed(2)+' · 进度 '+progPct+'%';
+  el.textContent='速度 '+speed.toFixed(1)+' 字/秒 · 快进 '+padTapChars.toFixed(2)+' 字 · 调速 '+padVolStep.toFixed(2)+' · 预计 '+fmtDurSec(estTotalSec());
 }
 
 let lastT=performance.now();
@@ -2437,7 +2463,9 @@ function tick(now){
   stepVertical(dt);
   stepHorizontal(dt);
 
-  if(now-rateHudT>250){ rateHudT=now; updateRateHud(); if(window.updateVpadMid) updateVpadMid(); }
+  /* 安卓适配：仅在自动滚动或跟读推进时累计实际已读时长（手动拖动/暂停不计） */
+  if((autoScroll || follow) && now>=manualHoldUntil) readElapsedSec+=dt;
+  if(now-rateHudT>250){ rateHudT=now; updateRateHud(); updateHud(); if(window.updateVpadMid) updateVpadMid(); }
   requestAnimationFrame(tick);
 }
 requestAnimationFrame(tick);
@@ -2630,6 +2658,7 @@ function tokenIndexAtOrBefore(c){
 }
 function jumpToToken(idx){
   const N=scriptTokens.length; if(!N) return;
+  resetReadClock();
   const i=Math.max(0,Math.min(N-1,idx));
   actualPos=i; predPos=i;
   lastAdvT=0; vDrive=0; vApplied=0; goalF=-1;
@@ -2717,7 +2746,8 @@ function collectConfig(){
     pad: {
       on: padOn, tapChars: padTapChars, volStep: padVolStep,
       follow: padFollowKind, bindings: padBindings
-    }
+    },
+    vpadShow: !document.body.classList.contains('vpad-off')
   };
 }
 function exportConfig(){
@@ -2790,6 +2820,7 @@ function applyConfig(cfg){
     document.getElementById('readLine').classList.toggle('hide',!showAnchorLine);
     document.getElementById('anchorTick').classList.toggle('hide',!showAnchorLine);
   }
+  if(typeof cfg.vpadShow==='boolean') setVpadShow(cfg.vpadShow);
   if(mergeChanged && fullText) rebuildLines();      // 拼接方式变了要重排行
   syncAnchorInputs();
   applyAnchor(readPos>=0?readPos:-1);               // 重排后回到当前阅读位置
@@ -3099,6 +3130,16 @@ document.addEventListener('fullscreenchange',()=>{ setTimeout(()=>{ syncAppHeigh
   window.updateVpadMid();
 })();
 
+/* 安卓适配：虚拟翻页器显示开关 */
+function setVpadShow(on){
+  document.body.classList.toggle('vpad-off',!on);
+  const cb=document.getElementById('vpadShowCheck'); if(cb) cb.checked=!!on;
+  localStorage.setItem('v22.vpadShow',on?'1':'0');
+}
+{ const cb=document.getElementById('vpadShowCheck');
+  if(cb) cb.onchange=()=>setVpadShow(cb.checked);
+}
+
 /* 恢复设置 */
 (function restore(){
   const f=localStorage.getItem('font'); if(f) setFontSelect(f);
@@ -3122,6 +3163,7 @@ document.addEventListener('fullscreenchange',()=>{ setTimeout(()=>{ syncAppHeigh
   document.getElementById('sensVal').textContent=Math.round(sens*100);
   const hlv=localStorage.getItem('v03.hl'); if(hlv!==null) setHlStyle(hlv==='1');
   const ar=localStorage.getItem('v09.autorec'); if(ar!==null){ autoReconnect=(ar==='1'); document.getElementById('autoRecCheck').checked=autoReconnect; }
+  const vs=localStorage.getItem('v22.vpadShow'); setVpadShow(vs===null?true:vs==='1');
   /* v0.9：file:// 打开时的提示条 */
   if(location.protocol==='file:' && localStorage.getItem('v09.hideFileWarn')!=='1'){
     document.body.classList.add('file-mode');
