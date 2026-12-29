@@ -1225,8 +1225,9 @@ function anchorWordX(li,immediate){
       const x0=xOfFirstChar(pv);
       if(x0!=null){
         pv.txT=anchorXpx()-x0;
-        if(immediate){ pv.tx=pv.txT; pv.pending=false; pv.inner.style.transform='translateX('+pv.tx.toFixed(1)+'px)'; }
-        else pv.pending=true;
+        /* 安卓适配：已读完的句子直接跳回左对齐原位，不再慢悠悠滑回去 */
+        pv.tx=pv.txT; pv.pending=false;
+        pv.inner.style.transform='translateX('+pv.tx.toFixed(1)+'px)';
       }
     }
   }
@@ -2337,13 +2338,35 @@ function padToAuto(){
   toast('已切换：自动滚动',1800);
 }
 /* 与自动滚动同一条路径：按字符匀速推进 */
+/* 安卓适配：判断某字符是否“要朗读”——空白/换行与【…】标记不念，不占朗读时间 */
+function isReadableChar(i){
+  if(i<0 || i>=fullText.length) return false;
+  if(markMask[i]) return false;
+  return !/\s/.test(fullText[i]);
+}
+function skipUnreadable(i){
+  const end=fullText.length; let k=i;
+  while(k<end && !isReadableChar(k)) k++;     // 标记/空白整段跳过
+  return k;
+}
 function padAdvance(dt){
   const N=scriptTokens.length;
   if(!N){ autoStop(); return; }
   if(autoChar<0) autoChar=charOfReadPos();
   const cps=Math.max(0.05, autoCharsPerSec());
   const end=Math.max(1,fullText.length);
-  autoChar+=cps*dt;
+  /* 安卓适配：只在可朗读字符上计时。行间的空行、【翻页】标记直接跨过，
+     行末最后一个字读完立刻进入下一行，不再“卡很久” */
+  let remain=cps*dt;
+  let c=Math.min(end-1, Math.max(0, autoChar));
+  c=Math.max(c, skipUnreadable(Math.floor(c)));
+  while(remain>0 && c<end-1){
+    const step=Math.min(remain,1);
+    c+=step; remain-=step;
+    const nc=skipUnreadable(Math.floor(c));
+    if(nc>c) c=nc;
+  }
+  autoChar=Math.min(end-1,c);
   if(autoChar>=end-1){ autoChar=end-1; autoStop(); toast('自动滚动已到末尾'); }
   const ai=Math.max(0,Math.min(N-1,tokenIndexAtChar(Math.floor(autoChar))));
   hPos=hPosFromChar(autoChar);
