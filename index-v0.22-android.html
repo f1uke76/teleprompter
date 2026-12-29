@@ -1409,9 +1409,13 @@ async function ensureMicOnce(force){
   if(micGrantedOnce && !force) return {ok:true, reused:true};
   if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return {ok:true, noApi:true};
   const st=await micState();
-  if(st==='denied' && !force) return {ok:false, name:'NotAllowedError'};
   /* 已经明确授权：完全不碰 getUserMedia，把麦克风直接交给识别引擎（这一步不会弹窗） */
   if(st==='granted' && !force){ micGrantedOnce=true; return {ok:true, granted:true, noGum:true}; }
+  /* 注意：不能因为 st==='denied' 就直接判死返回！
+     手机浏览器（尤其 file:// 打开、Via/WebView 内核）的 permissions.query
+     可能在从没问过用户时就返回 denied，直接 return 就永远不会弹权限窗，
+     用户看到的就是「提示去允许，但根本没弹窗」。
+     这里一律真正调用一次 getUserMedia：能弹窗就会弹，拿不到也只会拿到真实错误。 */
   /* 其余情况（prompt / unknown / 以前授权过但这次查不到）一律在"用户刚点按钮"这一刻把授权问到，
      并把音轨立刻释放。绝不能让识别引擎自己去要权限 ——
      它会在"你开口说话、真正开始采集"的那一刻才弹窗，比启动时弹更打断人，
@@ -1546,7 +1550,7 @@ async function startOnline(){
     restoreMicBtns();
     const name=mic.name||'';
     if(name==='NotAllowedError'||name==='SecurityError'){
-      toast('麦克风被拒绝：请在地址栏的权限提示里选“允许”；若在内嵌预览窗口里，请用 Chrome/Edge 直接打开 index-v0.18.html 再试');
+      toast('麦克风未授权：请在浏览器弹出的权限提示（或系统弹窗）里选“允许”；手机若一直不弹窗，请用 Chrome 打开 HTTPS 链接再试（本地 file:// 常被禁止用麦克风）',6000);
       setStatus('麦克风被拒','warn');
     }else if(name==='NotFoundError'){
       toast('未检测到麦克风设备，请连接麦克风后重试'); setStatus('无麦克风','warn');
@@ -1600,7 +1604,7 @@ async function startOnline(){
     }
     if(code==='network'){
       netErrCount++;
-      if(netErrCount>=2){ toast('在线识别联网失败：Chrome 的语音服务在当前网络可能不可用，建议改用 Edge，或先用「▶ 开始」自动滚动看提词效果'); setStatus('网络失败','warn'); stopOnline(true); }
+      if(netErrCount>=2){ toast('在线识别联网失败：浏览器自带的在线语音服务在当前网络不可用（国内 Chrome 常连不上 Google 语音）。可改用「🎧 离线跟读」或「▶ 开始」自动滚动',6000); setStatus('网络失败','warn'); stopOnline(true); }
       return;
     }
     /* no-speech / aborted：交给 onend 退避重启 */
@@ -1612,7 +1616,7 @@ async function startOnline(){
     resultSinceStart=false;
     /* 从来没出过结果 → 多半是设备/隐私设置问题，重启 4 次就停，不要空转 */
     if(!gotAnyResult && silentStreak>=4){
-      pauseWithHint('麦克风已打开但收不到识别结果：请检查 Windows「设置 → 隐私和安全性 → 麦克风」是否允许桌面应用，并确认麦克风没被其他程序独占');
+      pauseWithHint('麦克风已打开但收不到识别结果：请检查系统/浏览器的麦克风权限，并确认麦克风没被其他程序占用');
       return;
     }
     /* 长时间没声音（用户停下来了）→ 暂停，避免后台空转；继续时点一下即可 */
