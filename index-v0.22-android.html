@@ -107,11 +107,13 @@
 
   /* 舞台 */
   #stage{position:relative;flex:1;background:var(--bg);overflow:hidden;min-width:0;min-height:0;}
-  /* v0.21：提词区左上角参数卡（只显示速度 / 快进字数 / 调速步长 / 翻页器绑定） */
-  #hud{position:absolute;left:12px;top:10px;z-index:5;pointer-events:none;
-    background:rgba(0,0,0,.72);border:1px solid #2a3242;border-radius:8px;
-    padding:6px 10px;font-size:11.5px;line-height:1.55;color:#cfd6e4;
-    white-space:pre;max-width:62%;overflow:hidden;}
+  /* v0.21：参数卡（速度 / 快进字数 / 调速步长）
+     安卓适配：从提词区左上角移到顶栏「⚙ 设置」按钮后方，单行紧凑显示，不再遮挡正文；
+     原「翻页器按键绑定」一行已隐藏（虚拟翻页器取代了按键说明） */
+  #hud{flex:none;display:inline-flex;align-items:center;height:30px;padding:0 9px;
+    background:var(--panel);border:1px solid #333;border-radius:7px;
+    font-size:11.5px;line-height:1;color:#cfd6e4;white-space:nowrap;pointer-events:none;
+    font-variant-numeric:tabular-nums;}
   #scriptWrap{position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;scroll-behavior:auto;}
   #script{
     white-space:nowrap;line-height:1.55;
@@ -265,6 +267,28 @@
     #statusChip{height:36px;touch-action:manipulation;}
     input[type=range]{height:30px;}
     #settingsPanel .frow input[type=range]{min-height:30px;}
+    #hud{height:36px;font-size:11px;padding:0 8px;}
+  }
+
+  /* ===== 安卓适配：虚拟翻页器（方向键，左下角） =====
+     上=加速 下=减速 左=快进 右=快退 中=暂停/继续，复用原翻页器动作；
+     仅触屏显示，桌面端外观与 v0.22 一致 */
+  #vpad{display:none;}
+  @media (pointer:coarse){
+    #vpad{display:grid;position:absolute;left:14px;bottom:16px;z-index:8;
+      grid-template-columns:repeat(3,46px);grid-template-rows:repeat(3,46px);gap:5px;
+      padding:7px;border-radius:18px;background:rgba(18,20,26,.72);
+      border:1px solid rgba(80,90,110,.55);box-shadow:0 6px 20px rgba(0,0,0,.45);
+      backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);
+      touch-action:none;user-select:none;-webkit-user-select:none;}
+    #vpad button{width:46px;height:46px;min-height:46px;padding:0;border-radius:12px;
+      background:rgba(38,44,56,.92);border:1px solid #3d4452;color:#e6ebf5;
+      display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;
+      font-size:16px;font-weight:700;line-height:1;touch-action:none;cursor:pointer;}
+    #vpad button small{font-size:9px;font-weight:600;opacity:.78;line-height:1;}
+    #vpad button:active,#vpad button.hit{background:#2e9e5b;border-color:#2e9e5b;color:#fff;transform:scale(.94);}
+    #vpad button.mid{background:rgba(61,169,252,.2);border-color:#3da9fc;color:#9fe0ff;}
+    #vpad button.mid:active,#vpad button.mid.hit{background:#3da9fc;color:#001;transform:scale(.94);}
   }
 </style>
 </head>
@@ -279,6 +303,7 @@
     <button id="micBtn" class="ghost">🎤 在线跟读</button>
     <button id="offlineBtn" class="ghost">🎧 离线跟读</button>
     <button id="setBtn" class="ghost" title="排版 / 锚点 / 滚动 / 翻页器 / 配置">⚙ 设置</button>
+    <div id="hud"></div>
   </div>
 
   <!-- v0.9：仅在 file:// 打开时显示 -->
@@ -442,8 +467,18 @@
     <div class="drop" id="drop">松开以加载文档</div>
     <div id="toast"></div>
 
-
-    <div id="hud"></div>
+    <!-- 安卓适配：虚拟翻页器（方向键：上加速 / 下减速 / 左快进 / 右快退 / 中暂停继续） -->
+    <div id="vpad" aria-label="虚拟翻页器">
+      <span></span>
+      <button type="button" data-vact="speedUp">▲<small>加速</small></button>
+      <span></span>
+      <button type="button" data-vact="seekFwd">⏩<small>快进</small></button>
+      <button type="button" data-vact="togglePlay" class="mid" id="vpadMid">▶<small>暂停/继续</small></button>
+      <button type="button" data-vact="seekBack">⏪<small>快退</small></button>
+      <span></span>
+      <button type="button" data-vact="speedDown">▼<small>减速</small></button>
+      <span></span>
+    </div>
     </div>
   </div>
 
@@ -2280,15 +2315,8 @@ function padTogglePanel(force){
    只显示四项：滚动速度 / 快进字数 / 调速步长 / 翻页器按键绑定 */
 function updateHud(){
   const el=document.getElementById('hud'); if(!el) return;
-  const HUD_SHORT={seekFwd:'快进',seekBack:'快退',speedUp:'加速',speedDown:'减速',
-                   togglePlay:'开始/暂停',follow:'切跟读',auto:'切自动',none:'关'};
-  const HUD_KEY={k1:'上一页',k2:'下一页',k3:'音量+',k4:'音量-',k6:'Tab'};
-  const l1='速度 '+speed.toFixed(1)+' 字/秒    快进 '+padTapChars.toFixed(2)+' 字    调速 '+padVolStep.toFixed(2);
-  const l2='翻页器  '+padBindings.map(b=>{
-    const k=HUD_KEY[b.id]||b.name||'?';
-    return k+'→'+(b.enabled?(HUD_SHORT[b.tap]||'不动作'):'关');
-  }).join(' · ');
-  el.textContent=l1+'\n'+l2;
+  /* 安卓适配：顶栏空间有限，只显示速度/快进/调速一行；翻页器按键绑定行已隐藏 */
+  el.textContent='速度 '+speed.toFixed(1)+' 字/秒 · 快进 '+padTapChars.toFixed(2)+' 字 · 调速 '+padVolStep.toFixed(2);
 }
 
 let lastT=performance.now();
@@ -2320,7 +2348,7 @@ function tick(now){
   stepVertical(dt);
   stepHorizontal(dt);
 
-  if(now-rateHudT>250){ rateHudT=now; updateRateHud(); }
+  if(now-rateHudT>250){ rateHudT=now; updateRateHud(); if(window.updateVpadMid) updateVpadMid(); }
   requestAnimationFrame(tick);
 }
 requestAnimationFrame(tick);
@@ -2928,6 +2956,59 @@ if(m_coarse){
 }
 /* 进入/退出全屏后重新量一次高度与锚点 */
 document.addEventListener('fullscreenchange',()=>{ setTimeout(()=>{ syncAppHeight(); lineYValid=false; applyAnchor(); },150); });
+
+/* ===== 安卓适配：虚拟翻页器（方向键）=====
+   上=加速 · 下=减速 · 左=快进 · 右=快退 · 中=暂停/继续
+   直接复用翻页器既有动作 padOnAction（不改原键盘逻辑），按下即响应、长按连续触发 */
+(function initVpad(){
+  const pad=document.getElementById('vpad'); if(!pad) return;
+  let holdT=null, repT=null, curBtn=null;
+  function stopRepeat(){ if(holdT){ clearTimeout(holdT); holdT=null; } if(repT){ clearInterval(repT); repT=null; } }
+  function buzz(){ try{ if(navigator.vibrate) navigator.vibrate(18); }catch(_){} }
+  function fire(btn){
+    const act=btn.getAttribute('data-vact'); if(!act) return;
+    buzz();
+    padOnAction(act);
+  }
+  function press(btn){
+    if(curBtn) return;
+    curBtn=btn; btn.classList.add('hit');
+    fire(btn);
+    const act=btn.getAttribute('data-vact');
+    if(act!=='togglePlay'){
+      holdT=setTimeout(()=>{
+        repT=setInterval(()=>{ if(curBtn===btn) padOnAction(act); },170);
+      },420);
+    }
+  }
+  function release(){
+    stopRepeat();
+    if(curBtn){ curBtn.classList.remove('hit'); curBtn=null; }
+  }
+  pad.querySelectorAll('button[data-vact]').forEach(btn=>{
+    btn.addEventListener('pointerdown',e=>{
+      if(e.pointerType==='mouse') return;
+      if(e.cancelable) e.preventDefault();
+      try{ btn.setPointerCapture(e.pointerId); }catch(_){}
+      press(btn);
+    });
+    btn.addEventListener('pointerup',e=>{ if(e.pointerType==='mouse') return; release(); });
+    btn.addEventListener('pointercancel',release);
+    btn.addEventListener('lostpointercapture',release);
+    /* 鼠标/桌面调试：单击触发一次 */
+    btn.addEventListener('click',e=>{ if(e.pointerType==='mouse') fire(btn); });
+  });
+  /* 虚拟翻页器区域内的触摸不冒泡到舞台手势 */
+  ['pointerdown','pointermove','pointerup','pointercancel'].forEach(t=>{
+    pad.addEventListener(t,e=>e.stopPropagation(),{passive:true});
+  });
+  window.updateVpadMid=function(){
+    const b=document.getElementById('vpadMid'); if(!b) return;
+    const playing=autoScroll && !recRunning && !voskRunning;
+    b.innerHTML=(playing?'⏸':'▶')+'<small>暂停/继续</small>';
+  };
+  window.updateVpadMid();
+})();
 
 /* 恢复设置 */
 (function restore(){
