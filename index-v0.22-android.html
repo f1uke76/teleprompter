@@ -620,8 +620,11 @@ let leadSec=0.65;           // 预滚动提前量（秒）
 let sens=0.30;              // 语速跟随灵敏度 0~1（0=最稳，1=最灵敏）
 let rateTok=4.6;            // 预测语速（词元/秒；中文≈字/秒）
 let rateSamples=0;          // 有效语速样本数
-let actualPos=-1;           // 实测阅读位置（词元索引，可小数）
+let actualPos=-1;           // 实测阅读位置（词元索引，可小数；由识别目标平滑消化而来）
 let predPos=-1;             // 预测阅读位置（允许超前于 actualPos）
+let asrTarget=-1;           // 识别给出的最新目标词元（只前进，逐帧消化到 actualPos）
+let asrTargetT=0;           // 目标最近一次前进的时刻
+function resetAsrTarget(v){ asrTarget=(v===undefined?-1:v); asrTargetT=0; }
 let lastAdvT=0;             // 最近一次位置推进的时刻（用于语速估计与停顿判断）
 let hPos=-1;                // 横向连续阅读位置（匀速自由轮 + 平滑纠偏，保证不顿挫）
 let hlOn=true;              // 朗读词语高亮开关
@@ -730,7 +733,7 @@ function setScript(text){
   buildLines(fullText);
   searchFrom=0; tokCursor=0; lastHLKey=-1; spokenText='';
   scrollTarget=null; scrollV=0; lastAnchorTok=-1;
-  actualPos=-1; predPos=-1; lastAdvT=0; activeLine=-1; vDrive=0; vApplied=0; goalF=-1;
+  actualPos=-1; predPos=-1; lastAdvT=0; activeLine=-1; vDrive=0; vApplied=0; goalF=-1; resetAsrTarget(-1);
   scriptWrap.scrollTop=0;
   script.classList.remove('focus');
   updateProgress();
@@ -1252,7 +1255,7 @@ function layoutLinesX(){
 /* 回到开头（重新跟读/复位时用） */
 function resetPlayback(){
   scrollTarget=null; scrollV=0; lastAnchorTok=-1; activeLine=-1;
-  actualPos=-1; predPos=-1; hPos=-1; lastAdvT=0; manualHoldUntil=0; vDrive=0; vApplied=0; goalF=-1;
+  actualPos=-1; predPos=-1; hPos=-1; lastAdvT=0; manualHoldUntil=0; vDrive=0; vApplied=0; goalF=-1; resetAsrTarget(-1);
   autoChar=-1; lastAutoTok=-1; readPos=-1;
   lines.forEach(ln=>{ ln.tx=0; ln.txT=0; ln.txV=0; ln.pending=false; ln.inner.style.transform=''; ln.el.classList.remove('on'); });
   scrollPos=0; scriptWrap.scrollTop=0;
@@ -1332,24 +1335,23 @@ function advancePrediction(now,dt){
   if(predPos<0){ predPos=actualPos; goalF=-1; }
   stepDriveSpeed(dt);
 
-  /* 停顿（超过 1.2s 没有新的识别位置）：驱动速度归零，画面原地停住
-     （不再把 predPos 拉回实际位置 —— 那样会让画面轻微倒退一下） */
+  /* 注意：这里不能再对目标做低通。低通会带来 v·τ 的滞后，把预滚量吃掉；
+     抖动交给“速度低通”去吸收即可。 */
+  goalF=Math.min(N-1, actualPos+leadTokens());
+  const err=goalF-predPos;
+  /* 停顿判定：手机端 Web Speech 的 partial 间隔常达 1~3 秒，
+     原来 1.2 秒就归零会让画面频繁停住；放宽到 2.2 秒，且还有未消化距离时照走 */
   const idle=lastAdvT? (now-lastAdvT)/1000 : 0;
-  const drive=(idle>1.2)?0:vDrive;
-
-  const goal=Math.min(N-1, actualPos+leadTokens());
-  /* 注意：这里不能再对目标做低通。低通会带来 v·τ 的滞后（τ=0.8s、4字/秒 ≈ 3 个字），
-     刚好把预滚量吃掉，等于没有预滚。抖动交给“速度低通”去吸收即可。 */
-  goalF=goal;
+  const drive=(idle>2.2 && err<0.5)?0:vDrive;
 
   /* ① 速度 = 基准速度 + 比例纠偏（PI 式）。
      旧版用“位置硬上限”约束超前量，predPos 每隔几个字就撞墙停一帧，
      这才造成“走一下、停一下”。现在改为直接控速：速度连续、无撞墙、无回退。 */
-  const err=goalF-predPos;
   let v=drive;
   const sp=sensParams();
   if(drive>0) v+=err*sp.gain;                    // 纠偏增益随“语速跟随”灵敏度变化
-  v=Math.max(0, Math.min(2*Math.max(vDrive,0.5), v));   // 速度限幅：0 ~ 2 倍基准
+  /* 速度限幅：给落后时留追赶余量（最多基准+3 或 2 倍基准），但不会一帧瞬移 */
+  v=Math.max(0, Math.min(Math.max(2*vDrive, vDrive+3, 1), v));
 
   /* 速度再做一次低通（τ=0.3s）：纠偏不再直接冲击画面，观感是“稳速 + 缓慢贴合” */
   if(drive<=0) vApplied=0;
@@ -1491,12 +1493,48 @@ function syncToTranscript(transcript){
   { const lt=document.getElementById('lastText'); if(lt) lt.textContent='识别：'+raw.slice(-60); }
   // 只允许前进；只有强匹配（≥10 词）才接受回退，避免“同字误跳”来回乱跳
   if(curTok<lastHLKey-1 && matchedM<10) return;
-  updateRate(curTok);                      // 用实测推进估算语速
-  if(curTok===lastHLKey) return;           // 同一个词不重复重排
-  lastHLKey=curTok;
-  const tok=scriptTokens[curTok];
-  if(!tok) return;
-  focusToken(curTok);
+  queueAsrTarget(curTok);                  // 只更新识别目标，画面由 consumeAsrTarget 平滑消化
+}
+/* 手机端 Web Speech 常在静默后一次 final 回传一大段文字。
+   旧逻辑直接 focusToken(curTok) 会一帧跳几十字；现在把目标暂存，逐帧按语速消化。 */
+function queueAsrTarget(tok){
+  const now=performance.now();
+  if(asrTarget<0){                         // 本次跟读首次识别
+    asrTarget=tok; asrTargetT=now; lastAdvT=now;
+    const gap=tok-Math.max(0,actualPos);
+    if(gap<=5){                            // 就在附近：直接对齐，不拖沓
+      actualPos=tok; predPos=tok;
+      const k=Math.min(scriptTokens.length-1,Math.floor(tok));
+      if(k>=0 && k!==lastHLKey) focusToken(k,false);
+    }else if(actualPos<0){ actualPos=0; predPos=0; }   // 首帧就是大段：同样平滑消化
+    return;
+  }
+  if(tok>asrTarget){
+    const dt=(now-asrTargetT)/1000;
+    if(dt>0.06 && dt<10){
+      const inst=(tok-asrTarget)/dt;       // 按识别目标的变化估真实语速
+      if(inst>=0.6 && inst<=25){
+        rateTok+=(inst-rateTok)*(1-Math.exp(-dt/sensParams().tauRate));
+        rateSamples++;
+      }
+    }
+    asrTarget=tok; asrTargetT=now;
+  }
+  lastAdvT=now;                            // 有新识别结果即视为活跃
+}
+function consumeAsrTarget(dt){
+  if(asrTarget<0) return;
+  if(actualPos<0){ actualPos=asrTarget; predPos=asrTarget; }
+  const gap=asrTarget-actualPos;
+  if(gap<=0.01) return;
+  /* 按当前语速约 4 倍消化大段识别结果（6~24 词/秒）：
+     几十字的大跳会在 1~3 秒内平滑滑过去，不会突然瞬移 */
+  const maxCps=Math.max(8,Math.min(24,(rateTok||4.6)*4));
+  const step=Math.min(gap,maxCps*dt);
+  actualPos+=step;
+  lastAdvT=performance.now();              // 消化期间保持活跃，不被 idle 判停
+  const k=Math.min(scriptTokens.length-1,Math.floor(actualPos));
+  if(k>=0 && k!==lastHLKey) focusToken(k,false);
 }
 /* rAF 节流：每次只处理最新一帧的识别结果，避免高频识别导致的重排 */
 function enqueueTranscript(txt){
@@ -2090,7 +2128,7 @@ function currentReadPos(){
 function alignFollowTo(idx){
   const N=scriptTokens.length; if(!N) return;
   const i=Math.max(0,Math.min(N-1,idx));
-  actualPos=i; predPos=i; hPos=i;
+  actualPos=i; predPos=i; hPos=i; resetAsrTarget(-1);
   lastAdvT=0; vDrive=0; vApplied=0; goalF=-1;
   scrollTarget=targetForPos(i);
   focusToken(i,false);      // 高亮当前词 + 行内横向对齐；纵向交给 stepVertical 平滑过去
@@ -2228,7 +2266,7 @@ function curCharPos(){
 /* 滑行结束后把跟读游标一起挪到新位置，避免识别把画面拽回原处 */
 function padCommitFollowPos(){
   const N=scriptTokens.length; if(!N) return;
-  resetReadClock();
+  resetReadClock(); resetAsrTarget(-1);
   const c=Math.max(0,autoChar);
   const ai=Math.max(0,Math.min(N-1,tokenIndexAtChar(Math.floor(c))));
   actualPos=ai; predPos=ai; hPos=hPosFromChar(c);
@@ -2442,6 +2480,7 @@ function tick(now){
   if(seekAnim){
     stepSeek(now);                          // v0.16：快进/快退走缓入缓出的滑行动画
   }else if(follow && predPos>=0){
+    consumeAsrTarget(dt);                   // 识别目标逐帧消化，避免手机端大段 final 瞬移
     if(now<manualHoldUntil){
       scrollTarget=scriptWrap.scrollTop;      // 手动滚动期间：让开，不抢滚动条
       scrollV=0;
@@ -2658,7 +2697,7 @@ function tokenIndexAtOrBefore(c){
 }
 function jumpToToken(idx){
   const N=scriptTokens.length; if(!N) return;
-  resetReadClock();
+  resetReadClock(); resetAsrTarget(-1);
   const i=Math.max(0,Math.min(N-1,idx));
   actualPos=i; predPos=i;
   lastAdvT=0; vDrive=0; vApplied=0; goalF=-1;
